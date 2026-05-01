@@ -1,0 +1,7 @@
+fastapi
+uvicorn[standard]
+pandas
+nibabel
+Pillow
+numpy
+nilearn

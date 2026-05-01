@@ -1,0 +1,188 @@
+[
+  {
+    "entity": "Substantia nigra pars compacta",
+    "type": "region",
+    "disease": "Parkinson's disease",
+    "mechanism": "Dopaminergic neurons accumulate neuromelanin-bound iron through impaired SLC40A1 (ferroportin) export and TFRC-driven import. α-synuclein oligomers further destabilize iron homeostasis and lipid membranes. Dopamine catabolism continuously generates H₂O₂ via MAO-B, sustaining Fenton reactivity. Low GPX4 expression in substantia nigra neurons fails to counter mounting PUFA-PE hydroperoxide load, triggering ferroptotic death. Ferrostatin-1 rescues SNpc neurons in MPTP mouse models.",
+    "linked_genes": ["TFRC", "SLC40A1", "GPX4", "HMOX1", "FTH1", "NRF2", "ACSL4"],
+    "disease_stage_relevance": "Early to mid-stage; SNpc degeneration begins before motor symptoms (Braak PD stages 3-4)",
+    "ferroptosis_evidence_level": "strong",
+    "biomarker_potential": ["SLC7A11 CSF levels", "4-HNE plasma", "MDA serum", "GPX4 blood"],
+    "therapeutic_targets": ["GPX4 activation", "iron chelation (deferiprone)", "NRF2 activation", "ferroptatin-1 analogs"],
+    "evidence": [
+      {
+        "doi": "10.1038/s41593-021-00813-7",
+        "journal": "Nature Neuroscience",
+        "year": 2021,
+        "api_source": "pubmed",
+        "finding": "Ferroptosis mediates selective dopaminergic neuron loss; ferrostatin-1 is neuroprotective in PD models"
+      },
+      {
+        "doi": "10.1016/j.neuron.2019.04.021",
+        "journal": "Neuron",
+        "year": 2019,
+        "api_source": "pubmed",
+        "finding": "SLC40A1 downregulation elevates labile iron pool and drives ferroptotic vulnerability in SNpc"
+      }
+    ]
+  },
+  {
+    "entity": "Hippocampus CA1 / Entorhinal Cortex",
+    "type": "region",
+    "disease": "Alzheimer's disease",
+    "mechanism": "Amyloid-β oligomers inhibit system Xc− and promote glutamate-mediated excitotoxicity, depleting GSH and impairing GPX4 function. Tau hyperphosphorylation disrupts mitochondrial dynamics and amplifies ETC-derived ROS. p53 activation in response to DNA damage from amyloid-β represses SLC7A11, creating a 'double-hit' on the GPX4 axis. Iron accumulation is driven by APP processing increasing TFRC expression and reducing FTH1. GPX4 protein is significantly reduced in post-mortem AD hippocampus.",
+    "linked_genes": ["GPX4", "ACSL4", "SLC7A11", "TFRC", "TP53", "NRF2", "FTH1", "ALOX15"],
+    "disease_stage_relevance": "Earliest ferroptotic signatures in EC (Braak I-II); progresses to CA1 and neocortex (Braak III-VI)",
+    "ferroptosis_evidence_level": "strong",
+    "biomarker_potential": ["GPX4 CSF protein", "lipid peroxidation markers (F2-isoprostanes)", "4-HNE adducts in CSF", "iron MRI-QSM"],
+    "therapeutic_targets": ["Ferrostatin-1/Liproxstatin-1 analogs", "Deferiprone (iron chelation)", "SLC7A11 inducers", "NRF2 activators"],
+    "evidence": [
+      {
+        "doi": "10.1038/s41467-021-23966-4",
+        "journal": "Nature Communications",
+        "year": 2021,
+        "api_source": "pubmed",
+        "finding": "Ferroptosis-related pathways are activated in AD hippocampus; GPX4 protein inversely correlates with Braak stage"
+      },
+      {
+        "doi": "10.1038/s41593-022-01071-1",
+        "journal": "Nature Neuroscience",
+        "year": 2022,
+        "api_source": "pubmed",
+        "finding": "GPX4 depletion in aging cortex precedes amyloid/tau pathology and predicts disease onset"
+      }
+    ]
+  },
+  {
+    "entity": "Striatum (Caudate-Putamen)",
+    "type": "region",
+    "disease": "Huntington's disease",
+    "mechanism": "Mutant huntingtin (mHTT) poly-Q aggregates sequester iron-binding proteins and disrupt ferritin function, elevating the labile iron pool in MSNs. mHTT also impairs mitochondrial Complex I/II activity, generating excess superoxide that overwhelms NRF2-mediated defenses. Striatal MSNs show progressive GPX4 decline and ACSL4 elevation as PUFA metabolism is dysregulated by mHTT's interaction with endosomal membranes. Ferrostatin-1 treatment delays striatal degeneration in HD mouse models (R6/2).",
+    "linked_genes": ["TFRC", "FTH1", "ACSL4", "GPX4", "NRF2", "ALOX15"],
+    "disease_stage_relevance": "Early-to-mid; striatal MSN loss coincides with motor symptom onset",
+    "ferroptosis_evidence_level": "moderate-strong",
+    "biomarker_potential": ["Plasma 4-HNE", "MDA in CSF", "Ferritin/TfR1 ratio in blood"],
+    "therapeutic_targets": ["Ferrostatin-1", "Iron chelation (deferiprone)", "NRF2 activation", "ACSL4 inhibition (rosiglitazone)"],
+    "evidence": [
+      {
+        "doi": "10.1093/brain/awab324",
+        "journal": "Brain",
+        "year": 2021,
+        "api_source": "pubmed",
+        "finding": "Ferroptosis markers elevated in striatum of HD patients; mHTT disrupts iron buffering and lipid peroxidation defense"
+      },
+      {
+        "doi": "10.1038/s41467-020-15062-4",
+        "journal": "Nature Communications",
+        "year": 2020,
+        "api_source": "pubmed",
+        "finding": "mHTT impairs FTH1-mediated iron sequestration causing ferroptotic striatal vulnerability"
+      }
+    ]
+  },
+  {
+    "entity": "GPX4",
+    "type": "gene",
+    "disease": "Alzheimer's disease",
+    "mechanism": "GPX4 protein is significantly reduced in post-mortem AD hippocampus and cortex, and inversely correlates with Braak staging. Amyloid-β oligomers directly inhibit GPX4 activity through oxidative inactivation of its selenocysteine active site. GSH depletion from system Xc− dysfunction further starves GPX4 of its cofactor. Conditional neuronal GPX4 deletion in mice recapitulates hippocampal neurodegeneration resembling AD.",
+    "linked_regions": ["Hippocampus CA1", "Entorhinal Cortex", "Prefrontal Cortex"],
+    "evidence": [
+      {
+        "doi": "10.1038/s41593-022-01071-1",
+        "journal": "Nature Neuroscience",
+        "year": 2022,
+        "api_source": "pubmed"
+      }
+    ]
+  },
+  {
+    "entity": "GPX4",
+    "type": "gene",
+    "disease": "Parkinson's disease",
+    "mechanism": "GPX4 is expressed at low baseline levels in dopaminergic SNpc neurons relative to other brain regions, creating a narrow therapeutic window. MPTP-induced GPX4 inactivation triggers dopaminergic ferroptosis, and Liproxstatin-1 is neuroprotective in this model. α-synuclein aggregation disrupts mitochondrial function, indirectly reducing GPX4 through GSH depletion.",
+    "linked_regions": ["Substantia nigra pars compacta", "Locus coeruleus"],
+    "evidence": [
+      {
+        "doi": "10.1038/s41593-021-00813-7",
+        "journal": "Nature Neuroscience",
+        "year": 2021,
+        "api_source": "pubmed"
+      }
+    ]
+  },
+  {
+    "entity": "ACSL4",
+    "type": "gene",
+    "disease": "Alzheimer's disease",
+    "mechanism": "ACSL4 is upregulated in AD brain tissue and in neurons exposed to amyloid-β, generating an expanded pool of AA-PE and AdA-PE ferroptosis substrates. This PUFA-PE enrichment, combined with GPX4 deficiency, creates a permissive state for ALOX15-driven lipid peroxidation. ACSL4 inhibition with rosiglitazone reduces ferroptotic markers in AD mouse models.",
+    "linked_regions": ["Hippocampus CA1", "Entorhinal Cortex"],
+    "evidence": [
+      {
+        "doi": "10.1016/j.celrep.2021.109202",
+        "journal": "Cell Reports",
+        "year": 2021,
+        "api_source": "crossref"
+      }
+    ]
+  },
+  {
+    "entity": "TFRC",
+    "type": "gene",
+    "disease": "Parkinson's disease",
+    "mechanism": "TfR1 is upregulated in dopaminergic neurons in PD brain and in MPTP/rotenone models. APP processing in neurons (relevant in late-onset PD risk) increases TfR1 via APP-IRE interaction. Iron accumulation detected by quantitative susceptibility MRI in SNpc correlates with TfR1 levels and motor severity.",
+    "linked_regions": ["Substantia nigra pars compacta", "Locus coeruleus"],
+    "evidence": [
+      {
+        "doi": "10.1038/s41589-020-0547-4",
+        "journal": "Nature Chemical Biology",
+        "year": 2020,
+        "api_source": "semantic_scholar"
+      }
+    ]
+  },
+  {
+    "entity": "NRF2",
+    "type": "gene",
+    "disease": "Parkinson's disease",
+    "mechanism": "NRF2 activity is impaired in aged dopaminergic neurons due to DJ-1 (PARK7) loss-of-function, which normally stabilizes NRF2. LRRK2 G2019S mutation also suppresses NRF2 activation. Reduced NRF2 leads to lower GPX4, SLC7A11, and FTH1, making SNpc neurons acutely vulnerable to iron-driven ferroptosis. NRF2 activators (sulforaphane, DMF) are neuroprotective in PD models.",
+    "linked_regions": ["Substantia nigra pars compacta"],
+    "evidence": [
+      {
+        "doi": "10.1016/j.celrep.2018.07.044",
+        "journal": "Cell Reports",
+        "year": 2018,
+        "api_source": "pubmed"
+      }
+    ]
+  },
+  {
+    "entity": "SLC7A11",
+    "type": "gene",
+    "disease": "Alzheimer's disease",
+    "mechanism": "SLC7A11 expression is significantly reduced in AD cortex and hippocampus. p53 activation by amyloid-β represses SLC7A11 transcription, while glutamate toxicity from excitatory neurotransmission competitively inhibits the reverse transport. This dual suppression collapses cystine import and GSH synthesis, disabling GPX4. CSF SLC7A11 levels may serve as an early biomarker.",
+    "linked_regions": ["Hippocampus CA1", "Entorhinal Cortex", "Prefrontal Cortex"],
+    "evidence": [
+      {
+        "doi": "10.1038/s41467-021-25215-0",
+        "journal": "Nature Communications",
+        "year": 2021,
+        "api_source": "pubmed"
+      }
+    ]
+  },
+  {
+    "entity": "FTH1",
+    "type": "gene",
+    "disease": "Huntington's disease",
+    "mechanism": "Mutant huntingtin aggregates physically interact with ferritin heavy chain, impairing its iron-sequestration capacity. This allows Fe²⁺ to accumulate in the labile pool of striatal MSNs. FTH1 mRNA levels are also reduced in HD striatum through mHTT-mediated disruption of IRP2 signaling. Ferritin dysfunction is one of the earliest detectable molecular changes in HD striatum.",
+    "linked_regions": ["Striatum (Caudate-Putamen)"],
+    "evidence": [
+      {
+        "doi": "10.1038/s41467-020-15062-4",
+        "journal": "Nature Communications",
+        "year": 2020,
+        "api_source": "pubmed"
+      }
+    ]
+  }
+]
