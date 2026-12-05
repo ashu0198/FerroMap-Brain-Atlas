@@ -1,7 +1,7 @@
 # Python
 backend/.cache/
-backend/__pycache__/
-backend/*.pyc
+__pycache__/
+*.pyc
 
 # Node
 frontend/node_modules/
@@ -17,3 +17,10 @@ frontend/dist/
 Thumbs.db
 .vscode/
 .idea/
+
+# Script outputs
+backend/scripts/output/
+backend/.venv/
+
+# Tests
+.pytest_cache/
