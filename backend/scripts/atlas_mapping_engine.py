@@ -1,7 +1,18 @@
-import pandas as pd
-import numpy as np
+"""Build the unified ferroptosis atlas CSV from ABAGEN top-enriched-genes-per-region tables.
+
+Legacy pipeline: maps region names to a small hardcoded MNI centroid lookup (unmapped
+regions get 0,0,0 / "Unknown"). The backend now derives centroids from the bundled
+Desikan-Killiany parcellation instead; this script is kept to document provenance.
+
+Usage: python atlas_mapping_engine.py [--input-dir DIR] [--output FILE]
+"""
+import argparse
 import os
-import json
+from pathlib import Path
+
+import pandas as pd
+
+SCRIPT_DIR = Path(__file__).resolve().parent
 
 # Standard MNI152 Centroids for DK and Harvard-Oxford Subcortical regions
 MNI_ATLAS_LOOKUP = {
@@ -28,9 +39,8 @@ MAPPING_RULES = {
     "amygdala": "amygdala"
 }
 
-def run_mapping():
-    base_path = r"C:\Users\ashut\Documents\Python\packages\aba_gen\abagen_human"
-    output_path = r"C:\Users\ashut\Downloads\scGPT analysis\unified_ferroptosis_atlas.csv"
+def run_mapping(base_path, output_path):
+    os.makedirs(os.path.dirname(output_path), exist_ok=True)
     
     files = {
         "driver": "driver_top_enriched_genes_per_region.csv",
@@ -73,4 +83,10 @@ def run_mapping():
     print(f"✅ Mapping Complete: {len(master_df)} entries saved to {output_path}")
 
 if __name__ == "__main__":
-    run_mapping()
+    parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
+    parser.add_argument("--input-dir", default=str(SCRIPT_DIR.parent / "data"),
+                        help="Directory with *_top_enriched_genes_per_region.csv (default: backend/data)")
+    parser.add_argument("--output", default=str(SCRIPT_DIR / "output" / "unified_ferroptosis_atlas.csv"),
+                        help="Output CSV path (default: backend/scripts/output/unified_ferroptosis_atlas.csv)")
+    args = parser.parse_args()
+    run_mapping(args.input_dir, args.output)

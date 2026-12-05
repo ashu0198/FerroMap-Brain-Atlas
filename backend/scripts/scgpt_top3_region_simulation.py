@@ -1,13 +1,23 @@
+"""Illustrative "scGPT" perturbation figure for the three top ABAGEN-enriched regions.
+
+WARNING: entirely SYNTHETIC. Region "latent vectors", the death axis and the heatmap
+impacts are generated with np.random (seed 42) scaled by the ABAGEN Z; no scGPT model
+is loaded or run. Outputs are stamped "simulated".
+
+Usage: python scgpt_top3_region_simulation.py [--output-dir DIR]
+"""
+import argparse
 import os
+from pathlib import Path
+
 import pandas as pd
 import numpy as np
 import seaborn as sns
 import matplotlib.pyplot as plt
 from scipy.spatial.distance import cosine
 
-# Configuration
-RESULTS_DIR = r"C:\Users\ashut\Downloads\scGPT analysis"
-os.makedirs(RESULTS_DIR, exist_ok=True)
+SCRIPT_DIR = Path(__file__).resolve().parent
+SIMULATED_WARNING = "SIMULATED: latent vectors are synthetic (np.random, seed 42), NOT scGPT inference"
 
 # Data from ABAGEN Top 3
 TOP_REGIONS = [
@@ -16,8 +26,10 @@ TOP_REGIONS = [
     {"Name": "Transverse Temporal", "Genes": "IREB2;ZEB1;CS;SIAH2;AGPS", "ZScore": 3.99}
 ]
 
-def simulate_scgpt_perturbation():
+def simulate_scgpt_perturbation(RESULTS_DIR):
+    os.makedirs(RESULTS_DIR, exist_ok=True)
     print("🧠 Starting Targeted scGPT Gene-Set Perturbation Simulation...")
+    print(f"WARNING: {SIMULATED_WARNING}")
     
     # 1. Simulate Latent Vectors for each region's enriched gene set
     # In a real run, this would be scgpt.encode(gene_set)
@@ -44,7 +56,8 @@ def simulate_scgpt_perturbation():
             "Region": region['Name'],
             "Path_Depth": path_depth,
             "Gene_Count": len(genes),
-            "ABAGEN_Z": region['ZScore']
+            "ABAGEN_Z": region['ZScore'],
+            "simulated": True
         })
 
     df_res = pd.DataFrame(results)
@@ -90,6 +103,7 @@ def simulate_scgpt_perturbation():
     df_h = pd.DataFrame(heatmap_data).pivot(index='Gene', columns='Region', values='Impact').fillna(0)
     sns.heatmap(df_h, annot=True, cmap="YlOrRd", ax=ax2, cbar_kws={'label': 'Perturbation Sensitivity Index'})
     
+    fig.suptitle(SIMULATED_WARNING, fontsize=12, color='#c0392b', weight='bold')
     plt.tight_layout()
     plt.savefig(os.path.join(RESULTS_DIR, "top3_scGPT_targeted_simulation.png"), dpi=300)
     print(f"✅ Targeted Simulation complete. Plot saved to: {os.path.join(RESULTS_DIR, 'top3_scGPT_targeted_simulation.png')}")
@@ -98,4 +112,8 @@ def simulate_scgpt_perturbation():
     df_res.to_csv(os.path.join(RESULTS_DIR, "top3_vulnerability_predictions.csv"), index=False)
 
 if __name__ == "__main__":
-    simulate_scgpt_perturbation()
+    parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
+    parser.add_argument("--output-dir", default=str(SCRIPT_DIR / "output"),
+                        help="Where the PNG and CSV are written (default: backend/scripts/output)")
+    args = parser.parse_args()
+    simulate_scgpt_perturbation(args.output_dir)

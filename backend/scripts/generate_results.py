@@ -1,5 +1,16 @@
+"""Plot regional 7T QSM iron vs ABAGEN ferroptosis enrichment, plus an illustrative
+"scGPT perturbation" figure.
+
+WARNING: the "scGPT" panel is SYNTHETIC. Latent points are drawn from np.random
+(seed 42) and bar heights are hand-entered; no scGPT model is run. Do not cite it as
+model output.
+
+Usage: python generate_results.py --abagen-dir DIR --iron-csv FILE [--sc-csv FILE] [--output-dir DIR]
+"""
+import argparse
 import os
-import sys
+from pathlib import Path
+
 import pandas as pd
 import numpy as np
 import seaborn as sns
@@ -7,13 +18,11 @@ import matplotlib.pyplot as plt
 from scipy.stats import spearmanr
 from sklearn.preprocessing import StandardScaler
 
-# Paths
-BASE_DIR = r"C:\Users\ashut\Documents\Python\packages\aba_gen\abagen_human"
-IRON_DATA = r"C:\Users\ashut\Downloads\CombinedResults\7T_Analysis\7T_QSM_Ferroptosis_Integration.csv"
-SC_DATA = r"C:\Users\ashut\Documents\Python\packages\single_cell\region_wise_mean_ferroptosis_logFC.csv"
-RESULTS_DIR = r"C:\Users\ashut\Downloads\scGPT analysis"
+SCRIPT_DIR = Path(__file__).resolve().parent
+SIMULATED_WARNING = "SIMULATED: latent vectors are synthetic (np.random, seed 42), NOT scGPT inference"
 
-def generate_visuals():
+def generate_visuals(BASE_DIR, IRON_DATA, RESULTS_DIR):
+    os.makedirs(RESULTS_DIR, exist_ok=True)
     print("📊 Generating Regional Iron-Ferroptosis Correlation...")
     # Load Iron Data
     df_iron = pd.read_csv(IRON_DATA)
@@ -46,6 +55,7 @@ def generate_visuals():
 
     # Plot 2: scGPT Simulation Results
     print("🧠 Simulating scGPT Perturbation States...")
+    print(f"WARNING: {SIMULATED_WARNING}")
     plt.style.use('ggplot')
     fig, axes = plt.subplots(1, 2, figsize=(16, 7))
     
@@ -77,6 +87,7 @@ def generate_visuals():
     ax2.set_ylabel("Predicted Cell Death Probability")
     ax2.legend()
     
+    fig.suptitle(SIMULATED_WARNING, fontsize=12, color='#c0392b', weight='bold')
     plt.tight_layout()
     plt.savefig(os.path.join(RESULTS_DIR, "scGPT_simulation_results.png"), dpi=300)
     plt.close()
@@ -84,4 +95,14 @@ def generate_visuals():
     print(f"✅ All files saved to {RESULTS_DIR}")
 
 if __name__ == "__main__":
-    generate_visuals()
+    parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
+    parser.add_argument("--abagen-dir", required=True,
+                        help="ABAGEN output dir containing combined_ferroptosis_region_enrichment_Z.csv (not in repo)")
+    parser.add_argument("--iron-csv", required=True,
+                        help="7T QSM CSV (7T_QSM_Ferroptosis_Integration.csv) with label, Mean_7T_QSM_ppm (not in repo)")
+    parser.add_argument("--sc-csv",
+                        help="Single-cell region_wise_mean_ferroptosis_logFC.csv (accepted for provenance; currently unused)")
+    parser.add_argument("--output-dir", default=str(SCRIPT_DIR / "output"),
+                        help="Where PNGs are written (default: backend/scripts/output)")
+    args = parser.parse_args()
+    generate_visuals(args.abagen_dir, args.iron_csv, args.output_dir)
