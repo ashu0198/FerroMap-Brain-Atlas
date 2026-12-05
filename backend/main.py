@@ -9,6 +9,8 @@ import re
 import threading
 from itertools import combinations
 
+from urllib.parse import urlencode
+
 from fastapi import FastAPI, HTTPException, Query, Response
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import FileResponse
@@ -16,8 +18,10 @@ from fastapi.staticfiles import StaticFiles
 import pandas as pd
 import numpy as np
 import nibabel as nib
+from nilearn.datasets import fetch_surf_fsaverage
 from nilearn.image import resample_to_img, smooth_img
 from PIL import Image, ImageDraw
+from scipy.stats import spearmanr
 
 @asynccontextmanager
 async def lifespan(_app):
@@ -40,6 +44,7 @@ app.add_middleware(
     allow_headers=["*"],
 )
 
+APP_VERSION = "1.1.0"
 BASE_DIR = Path(__file__).resolve().parent
 DATA_DIR = BASE_DIR / "data"
 ASSETS_DIR = BASE_DIR / "assets"
@@ -77,9 +82,29 @@ TEMPLATE_EXPORT_DIR = CACHE_DIR / "brainbrowser_templates"
 ATLAS_DIR = ASSETS_DIR / "atlas"
 DK_ATLAS_PATH = ATLAS_DIR / "atlas-desikankilliany.nii.gz"
 DK_LABELS_PATH = ATLAS_DIR / "atlas-desikankilliany.csv"
+DK_SURFACE_LABEL_PATHS = {hemi: ATLAS_DIR / f"atlas-desikankilliany-{hemi}.label.gii.gz" for hemi in ("lh", "rh")}
+SURFACE_HEMIS = {"lh": "left", "rh": "right"}
+SURFACE_GAP_MM = 5.0
 DK_ATLAS_SOURCE = "Desikan-Killiany (abagen)"
 MAX_GENE_MAPS = int(os.environ.get("MAX_GENE_MAPS", "64"))
 FRONTEND_DIST = os.environ.get("FRONTEND_DIST")
+LAYER_DIR = DATA_DIR / "layers"
+AHBA_PATH = LAYER_DIR / "ahba_expression_dk.csv.gz"
+AHBA_STABLE_PATH = LAYER_DIR / "ahba_stable_genes_r0.2.txt"
+ENIGMA_PATH = LAYER_DIR / "enigma_atrophy_dk.csv"
+QSM_PATH = LAYER_DIR / "qsm_susceptibility_dk.csv"
+LAYERS_MANIFEST_PATH = LAYER_DIR / "layers_manifest.json"
+MAX_GENESET_GENES = 500
+LAYERS = [
+    {"id": "enrichment", "label": "Set enrichment (Region Z)"},
+    {"id": "expression", "label": "Gene expression (AHBA)"},
+    {"id": "geneset", "label": "Gene-set score (AHBA)"},
+    {"id": "iron", "label": "Iron (7T QSM)"},
+    {"id": "atrophy", "label": "Disease atrophy (ENIGMA)"},
+]
+LAYER_LABELS = {item["id"]: item["label"] for item in LAYERS}
+REGION_LAYER_PATTERN = "^(expression|geneset|iron|atrophy)$"
+SURFACE_LAYER_PATTERN = "^(enrichment|expression|geneset|iron|atrophy)$"
 
 MNI_TEMPLATES = {
     "t1_2mm": {
@@ -130,6 +155,8 @@ _mni_cache = {}
 _template_file_cache = {}
 _gene_map_cache = {}
 _network_cache = None
+_layer_cache = {}
+_surface_cache = {}
 # Re-entrant: getters call each other while building (get_data -> get_catalog -> get_gene_groups).
 _cache_lock = threading.RLock()
 # Separate so a slow gene-map build doesn't block cached data reads.
@@ -592,15 +619,9 @@ def zscore_masked_data(data, mask):
         normalized[mask] = (masked - mean) / std
     return normalized
 
-def get_gene_map(name: str, template: str = "brain_2mm", category: str | None = None, categories: str | None = None, smoothing_fwhm: float = 6.0):
-    gene = name.upper().strip()
-    filtered = build_gene_filter(gene, category=category, categories=categories)
-    if filtered.empty:
-        raise HTTPException(status_code=404, detail=f"No atlas rows found for gene {gene}.")
-
-    map_id = map_cache_id(gene, template, category=category, categories=categories, smoothing_fwhm=smoothing_fwhm)
+def build_parcel_map(map_id: str, template: str, parcel_scores, smoothing_fwhm: float, extra: dict, zscore_support: bool):
+    """Paint one value per DK parcel id onto the template grid, smooth, save as map_id and cache its metadata."""
     export_path = GENE_MAP_DIR / f"{map_id}.nii.gz"
-    allowed_categories = normalize_category_filters(category, categories)
     meta = get_mni_image(template)
 
     with _gene_map_lock:
@@ -611,16 +632,7 @@ def get_gene_map(name: str, template: str = "brain_2mm", category: str | None = 
             cached["cached"] = True
             return cached
 
-        grid = get_atlas_grid(template)
-        # One value per parcel; a parcel listed by several categories keeps its highest region enrichment Z.
-        parcel_scores = np.zeros(int(get_dk_atlas()["table"]["id"].max()) + 1, dtype=np.float32)
-        for row in filtered.to_dict(orient="records"):
-            for parcel_id in atlas_parcels(row["atlas_region"], row["hemisphere"])["id"]:
-                parcel_scores[parcel_id] = max(parcel_scores[parcel_id], float(row["z_score"]))
-        painted = parcel_scores[grid]
-        if not np.any(painted > 0):
-            raise HTTPException(status_code=404, detail=f"No atlas parcels with positive enrichment found for gene {gene}.")
-
+        painted = parcel_scores[get_atlas_grid(template)]
         if float(smoothing_fwhm) > 0:
             smoothed = smooth_img(nib.Nifti1Image(painted, meta["affine"]), float(smoothing_fwhm))
             map_data = np.asarray(smoothed.get_fdata(), dtype=np.float32)
@@ -628,21 +640,22 @@ def get_gene_map(name: str, template: str = "brain_2mm", category: str | None = 
             map_data = painted
 
         brain_mask = np.asarray(meta["data"]) > 0
-        support_mask = brain_mask & (map_data > 0)
-        normalized = zscore_masked_data(map_data, support_mask)
-        nib.save(nib.Nifti1Image(normalized, meta["affine"]), str(export_path))
+        if zscore_support:
+            support_mask = brain_mask & (map_data > 0)
+            map_data = zscore_masked_data(map_data, support_mask)
+        else:
+            support_mask = brain_mask & (painted != 0)
+        nib.save(nib.Nifti1Image(map_data, meta["affine"]), str(export_path))
 
         metadata = {
             "map_id": map_id,
-            "gene": gene,
+            **extra,
             "template": template,
-            "categories": allowed_categories or sorted(filtered["category"].dropna().unique().tolist()),
-            "row_count": int(len(filtered)),
             "voxel_seed_count": int(np.count_nonzero(painted)),
             "smoothing_fwhm": float(smoothing_fwhm),
             "value_range": {
-                "min": float(normalized[support_mask].min()) if np.any(support_mask) else 0.0,
-                "max": float(normalized[support_mask].max()) if np.any(support_mask) else 0.0,
+                "min": float(map_data[support_mask].min()) if np.any(support_mask) else 0.0,
+                "max": float(map_data[support_mask].max()) if np.any(support_mask) else 0.0,
             },
             "nifti_path": str(export_path),
             "nifti_url": f"/gene-map-file/{map_id}.nii.gz",
@@ -652,6 +665,165 @@ def get_gene_map(name: str, template: str = "brain_2mm", category: str | None = 
         _gene_map_cache[map_id] = metadata
         evict_gene_maps()
         return metadata
+
+def gene_parcel_scores(gene: str, category: str | None = None, categories: str | None = None):
+    """The gene's atlas rows and, per DK parcel id, its highest region enrichment Z (404 when it has no rows)."""
+    filtered = build_gene_filter(gene, category=category, categories=categories)
+    if filtered.empty:
+        raise HTTPException(status_code=404, detail=f"No atlas rows found for gene {gene}.")
+
+    # One value per parcel; a parcel listed by several categories keeps its highest region enrichment Z.
+    parcel_scores = np.zeros(int(get_dk_atlas()["table"]["id"].max()) + 1, dtype=np.float32)
+    for row in filtered.to_dict(orient="records"):
+        for parcel_id in atlas_parcels(row["atlas_region"], row["hemisphere"])["id"]:
+            parcel_scores[parcel_id] = max(parcel_scores[parcel_id], float(row["z_score"]))
+    return filtered, parcel_scores
+
+def layer_parcel_scores(scores: pd.Series):
+    """Per DK parcel id: the layer score (0 where missing) and whether the parcel has one."""
+    table = get_dk_atlas()["table"]
+    parcel_ids = table.set_index(["label", "hemisphere"])["id"].reindex(scores.index)
+    known = parcel_ids.notna().to_numpy()
+    ids = parcel_ids[known].astype(int).to_numpy()
+    parcel_scores = np.zeros(int(table["id"].max()) + 1, dtype=np.float32)
+    parcel_scores[ids] = scores.to_numpy()[known]
+    has_value = np.zeros(parcel_scores.size, dtype=bool)
+    has_value[ids] = True
+    return parcel_scores, has_value
+
+def get_gene_map(name: str, template: str = "brain_2mm", category: str | None = None, categories: str | None = None, smoothing_fwhm: float = 6.0):
+    gene = name.upper().strip()
+    filtered, parcel_scores = gene_parcel_scores(gene, category=category, categories=categories)
+    if not np.any(parcel_scores > 0):
+        raise HTTPException(status_code=404, detail=f"No atlas parcels with positive enrichment found for gene {gene}.")
+
+    extra = {
+        "gene": gene,
+        "categories": normalize_category_filters(category, categories) or sorted(filtered["category"].dropna().unique().tolist()),
+        "row_count": int(len(filtered)),
+    }
+    map_id = map_cache_id(gene, template, category=category, categories=categories, smoothing_fwhm=smoothing_fwhm)
+    return build_parcel_map(map_id, template, parcel_scores, smoothing_fwhm, extra, zscore_support=True)
+
+def get_layer_file(name: str):
+    """Research-layer tables from data/layers/, read once; shared objects, so callers must not mutate them."""
+    path = {"ahba": AHBA_PATH, "stable": AHBA_STABLE_PATH, "enigma": ENIGMA_PATH, "qsm": QSM_PATH, "manifest": LAYERS_MANIFEST_PATH}[name]
+    with _cache_lock:
+        if name in _layer_cache:
+            return _layer_cache[name]
+        if not path.exists():
+            raise HTTPException(status_code=500, detail=f"Layer data file not found: {path.name}")
+        if name == "ahba":
+            value = pd.read_csv(path, index_col=["label", "hemisphere"])
+        elif name == "stable":
+            value = frozenset(line.strip().upper() for line in path.read_text().splitlines() if line.strip())
+        elif name == "manifest":
+            value = json.loads(path.read_text())
+        elif name == "qsm":
+            value = pd.read_csv(path, index_col=["label", "hemisphere"])
+        else:
+            value = pd.read_csv(path)
+        _layer_cache[name] = value
+        return value
+
+def zscore_series(values: pd.Series):
+    values = values.dropna()
+    std = float(values.std(ddof=0))
+    return (values - values.mean()) / std if std > 0 else values * 0.0
+
+def parse_gene_list(text: str | None):
+    genes = list(dict.fromkeys(gene for gene in re.split(r"[\s,;]+", str(text or "").upper()) if gene))
+    if len(genes) > MAX_GENESET_GENES:
+        raise HTTPException(status_code=400, detail=f"Gene sets are limited to {MAX_GENESET_GENES} genes ({len(genes)} given).")
+    return genes
+
+def compute_layer(layer: str, gene: str | None = None, genes: str | None = None, disease: str | None = None):
+    """Per-region (label, hemisphere) raw values and cross-region z scores for one research layer."""
+    info = {"layer": layer, "title": LAYER_LABELS[layer], "used_genes": [], "missing_genes": [], "low_stability_genes": []}
+    if layer in {"expression", "geneset"}:
+        ahba = get_layer_file("ahba")
+        stable = get_layer_file("stable")
+        if layer == "expression":
+            symbol = str(gene or "").upper().strip()
+            if not symbol:
+                raise HTTPException(status_code=400, detail="The expression layer needs a gene.")
+            if symbol not in ahba.columns:
+                raise HTTPException(status_code=404, detail=f"No AHBA expression data for gene {symbol}.")
+            used = [symbol]
+            values = ahba[symbol]
+            info.update(
+                title=f"{symbol} expression (AHBA)",
+                unit="normalised expression (0-1)",
+                description="Allen Human Brain Atlas microarray expression summarised per Desikan-Killiany region with abagen. Score = z across regions.",
+            )
+        else:
+            requested = parse_gene_list(genes)
+            used = [symbol for symbol in requested if symbol in ahba.columns]
+            info["missing_genes"] = [symbol for symbol in requested if symbol not in ahba.columns]
+            if not used:
+                raise HTTPException(status_code=400, detail="None of the given genes have AHBA expression data.")
+            subset = ahba[used]
+            values = ((subset - subset.mean()) / subset.std(ddof=0)).mean(axis=1)
+            info.update(
+                title=f"Gene-set score ({len(used)} genes, AHBA)",
+                unit="mean gene z",
+                description="Mean of each gene's AHBA expression z-scored across Desikan-Killiany regions. Score = z of that mean across regions.",
+            )
+        info["used_genes"] = used
+        info["low_stability_genes"] = [symbol for symbol in used if symbol not in stable]
+        return info, values, zscore_series(values)
+
+    if layer == "iron":
+        values = get_layer_file("qsm")["mean_au"]
+        info.update(
+            unit="a.u. (relative to background)",
+            description="Regional mean magnetic susceptibility from the 7T QSM average model (Bollmann et al. 2017), in model units relative to background (0 = background); the ppm scale is unknown, so only the regional ranking is meaningful. Higher susceptibility mostly reflects more iron, though myelin and calcium also contribute. Score = z across regions.",
+        )
+        return info, values, zscore_series(values)
+
+    diseases = {item["id"]: item["label"] for item in get_layer_file("manifest")["diseases"]}
+    if disease not in diseases:
+        raise HTTPException(status_code=404, detail=f"Unknown disease: {disease}. Known: {', '.join(diseases)}.")
+    enigma = get_layer_file("enigma")
+    values = enigma[enigma["disease"] == disease].set_index(["label", "hemisphere"])["d"]
+    info.update(
+        title=f"{diseases[disease]} atrophy (ENIGMA)",
+        unit="Cohen's d",
+        description="ENIGMA case-control Cohen's d (ICV-corrected) for cortical thickness and subcortical volume; negative d = smaller in patients. Score = z of -d, so higher = more atrophy.",
+    )
+    return info, values, zscore_series(-values)
+
+def get_surface(hemi: str):
+    """fsaverage5 inflated mesh (GIfTI bytes) and per-vertex DK parcel ids for one hemisphere."""
+    if hemi not in SURFACE_HEMIS:
+        raise HTTPException(status_code=404, detail=f"Unknown hemisphere: {hemi}. Use lh or rh.")
+    with _cache_lock:
+        if hemi not in _surface_cache:
+            mesh = nib.load(fetch_surf_fsaverage("fsaverage5")[f"infl_{SURFACE_HEMIS[hemi]}"])
+            points = mesh.get_arrays_from_intent("NIFTI_INTENT_POINTSET")[0]
+            coords = np.array(points.data, dtype=np.float32)
+            # Both inflated hemispheres are centred on x=0; shift them apart so they sit side by side.
+            coords[:, 0] -= coords[:, 0].max() + SURFACE_GAP_MM if hemi == "lh" else coords[:, 0].min() - SURFACE_GAP_MM
+            points.data = coords
+            labels = np.asarray(nib.load(str(DK_SURFACE_LABEL_PATHS[hemi])).darrays[0].data, dtype=np.int32)
+            _surface_cache[hemi] = {"mesh": mesh.to_bytes(), "labels": labels}
+        return _surface_cache[hemi]
+
+def surface_parcel_scores(layer: str, gene: str | None, genes: str | None, disease: str | None, categories: str | None):
+    """Title, per-parcel-id scores and has-value mask for a surface layer."""
+    if layer == "enrichment":
+        symbol = str(gene or "").upper().strip()
+        if not symbol:
+            raise HTTPException(status_code=400, detail="The enrichment layer needs a gene.")
+        _rows, scores = gene_parcel_scores(symbol, categories=categories)
+        return f"{symbol} ferroptosis enrichment (region Z)", scores, scores > 0
+    info, _values, layer_scores = compute_layer(layer, gene=gene, genes=genes, disease=disease)
+    return (info["title"], *layer_parcel_scores(layer_scores))
+
+def layer_map_id(info: dict, disease: str | None, template: str, smoothing_fwhm: float):
+    key = ",".join(sorted(info["used_genes"])) or (disease if info["layer"] == "atrophy" else "")
+    raw = f"layer-v1|{info['layer']}|{key}|{template}|{smoothing_key(smoothing_fwhm)}"
+    return hashlib.sha1(raw.encode("utf-8")).hexdigest()[:16]
 
 def voxel_to_mni(meta, voxel):
     return nib.affines.apply_affine(meta["affine"], np.asarray(voxel, dtype=float))
@@ -927,8 +1099,34 @@ def get_all_regions():
         .to_dict(orient="records")
     )
 
+def region_profile(label: str, hemi: str | None, gene: str | None):
+    """Iron, per-disease atrophy and the gene's expression for one region; empty when the region lacks data."""
+    key = (label, hemi)
+    profile = {"iron": None, "atrophy": [], "expression": None}
+    if not hemi:
+        return profile
+    if QSM_PATH.exists():
+        info, values, scores = compute_layer("iron")
+        if key in scores.index:
+            profile["iron"] = {"value": round(float(values[key]), 4), "score": round(float(scores[key]), 4), "unit": info["unit"]}
+    for item in get_layer_file("manifest")["diseases"]:
+        _info, values, scores = compute_layer("atrophy", disease=item["id"])
+        if key in scores.index:
+            profile["atrophy"].append({"disease": item["id"], "label": item["label"], "d": round(float(values[key]), 4), "score": round(float(scores[key]), 4)})
+    symbol = str(gene or "").upper().strip()
+    if symbol and symbol in get_layer_file("ahba").columns:
+        info, values, scores = compute_layer("expression", gene=symbol)
+        if key in scores.index:
+            profile["expression"] = {
+                "gene": symbol,
+                "value": round(float(values[key]), 4),
+                "score": round(float(scores[key]), 4),
+                "low_stability": symbol in info["low_stability_genes"],
+            }
+    return profile
+
 @app.get("/region")
-def region_detail(name: str = Query(..., min_length=1), hemisphere: str | None = None):
+def region_detail(name: str = Query(..., min_length=1), hemisphere: str | None = None, gene: str | None = None):
     label = name.lower().strip()
     hemi = hemisphere.upper().strip() if hemisphere and hemisphere.strip() else None
     parcels = atlas_parcels(label, hemi)
@@ -948,6 +1146,7 @@ def region_detail(name: str = Query(..., min_length=1), hemisphere: str | None =
         "y": float(centroid["y"]),
         "z": float(centroid["z"]),
         "genes": rows[["gene", "category", "z_score", "gene_rank"]].to_dict(orient="records"),
+        "profile": region_profile(label, hemi, gene),
     }
 
 @app.get("/genes")
@@ -1008,6 +1207,109 @@ def gene_map_file(map_id: str):
         raise HTTPException(status_code=404, detail=f"Gene map file not found: {map_id}")
     return FileResponse(path, media_type="application/octet-stream", filename=path.name)
 
+@app.get("/layers")
+def layers():
+    manifest = get_layer_file("manifest")
+    return {
+        "layers": LAYERS,
+        "diseases": [{"id": item["id"], "label": item["label"]} for item in manifest["diseases"]],
+        "expression_gene_count": int(get_layer_file("ahba").shape[1]),
+        "stable_gene_count": len(get_layer_file("stable")),
+        "sources": manifest["sources"],
+    }
+
+@app.get("/layer")
+def layer_regions(
+    layer: str = Query(..., pattern=REGION_LAYER_PATTERN),
+    gene: str | None = None,
+    genes: str | None = None,
+    disease: str | None = None,
+):
+    info, values, scores = compute_layer(layer, gene=gene, genes=genes, disease=disease)
+    centroids = get_dk_atlas()["table"].set_index(["label", "hemisphere"])[["x", "y", "z"]]
+    regions = [
+        {
+            "label": label,
+            "hemisphere": hemisphere,
+            "value": round(float(values[(label, hemisphere)]), 4),
+            "score": round(float(score), 4),
+            "centroid": centroids.loc[(label, hemisphere)].tolist() if (label, hemisphere) in centroids.index else None,
+        }
+        for (label, hemisphere), score in scores.sort_values(ascending=False).items()
+    ]
+    return {**info, "regions": regions}
+
+@app.get("/layer-map")
+def layer_map(
+    layer: str = Query(..., pattern=REGION_LAYER_PATTERN),
+    gene: str | None = None,
+    genes: str | None = None,
+    disease: str | None = None,
+    template: str = Query("brain_2mm"),
+    smoothing_fwhm: float = Query(6.0, ge=0.0, le=18.0),
+):
+    info, _values, scores = compute_layer(layer, gene=gene, genes=genes, disease=disease)
+    get_mni_image(template)  # 404 for an unknown template before anything is cached
+    parcel_scores, _has_value = layer_parcel_scores(scores)
+    map_id = layer_map_id(info, disease, template, smoothing_fwhm)
+    return build_parcel_map(map_id, template, parcel_scores, smoothing_fwhm, {"layer": layer, "title": info["title"]}, zscore_support=False)
+
+@app.get("/surface")
+def surface(
+    layer: str = Query(..., pattern=SURFACE_LAYER_PATTERN),
+    gene: str | None = None,
+    genes: str | None = None,
+    disease: str | None = None,
+    categories: str | None = None,
+):
+    title, scores, has_value = surface_parcel_scores(layer, gene, genes, disease, categories)
+    # Range over the parcels drawn on the cortical surface (subcortical parcels have no vertices).
+    ids = np.unique(np.concatenate([get_surface(hemi)["labels"] for hemi in SURFACE_HEMIS]))
+    shown = scores[ids[has_value[ids]]]
+    query = urlencode({key: value for key, value in {"layer": layer, "gene": gene, "genes": genes, "disease": disease, "categories": categories}.items() if value})
+    return {
+        "title": title,
+        "value_range": {"min": float(shown.min()) if shown.size else 0.0, "max": float(shown.max()) if shown.size else 0.0},
+        "mesh_urls": {hemi: f"/surface/mesh/{hemi}.gii" for hemi in SURFACE_HEMIS},
+        "value_urls": {hemi: f"/surface/values/{hemi}.func.gii?{query}" for hemi in SURFACE_HEMIS},
+    }
+
+@app.get("/surface/mesh/{hemi}.gii")
+def surface_mesh(hemi: str):
+    return Response(get_surface(hemi)["mesh"], media_type="application/octet-stream")
+
+@app.get("/surface/values/{hemi}.func.gii")
+def surface_values(
+    hemi: str,
+    layer: str = Query(..., pattern=SURFACE_LAYER_PATTERN),
+    gene: str | None = None,
+    genes: str | None = None,
+    disease: str | None = None,
+    categories: str | None = None,
+):
+    labels = get_surface(hemi)["labels"]
+    _title, scores, has_value = surface_parcel_scores(layer, gene, genes, disease, categories)
+    values = np.where(has_value[labels], scores[labels], 0.0).astype(np.float32)  # label 0 (medial wall) has no value
+    image = nib.gifti.GiftiImage(darrays=[nib.gifti.GiftiDataArray(values, intent="NIFTI_INTENT_SHAPE", datatype="NIFTI_TYPE_FLOAT32")])
+    return Response(image.to_bytes(), media_type="application/octet-stream")
+
+@app.get("/correlations")
+def correlations(gene: str | None = None, genes: str | None = None):
+    x_info, _values, x_scores = compute_layer("geneset" if genes else "expression", gene=gene, genes=genes)
+    targets = [("iron", LAYER_LABELS["iron"], None)] if QSM_PATH.exists() else []
+    targets += [(f"atrophy:{item['id']}", f"{item['label']} atrophy", item["id"]) for item in get_layer_file("manifest")["diseases"]]
+    results = []
+    for target, label, disease in targets:
+        _info, _target_values, target_scores = compute_layer("atrophy" if disease else "iron", disease=disease)
+        common = x_scores.index.intersection(target_scores.index)
+        r, p = spearmanr(x_scores[common], target_scores[common])
+        results.append({"target": target, "label": label, "r": round(float(r), 4), "n": int(len(common)), "p_naive": float(p)})
+    return {
+        "x": {"layer": x_info["layer"], "label": x_info["title"]},
+        "results": results,
+        "note": "Spearman r across Desikan-Killiany regions; atrophy uses -d, so positive r means higher x where atrophy is stronger. p_naive ignores spatial autocorrelation and overstates significance.",
+    }
+
 @app.get("/summary")
 def summary():
     df = get_data()
@@ -1018,6 +1320,8 @@ def summary():
     scgpt_overlap = len(atlas_genes.intersection(vocab)) if vocab else 0
     return {
         "status": "ready",
+        "version": APP_VERSION,
+        "data_generated": get_layer_file("manifest").get("generated") if LAYERS_MANIFEST_PATH.exists() else None,
         "data_loaded": DATA_PATH.exists(),
         "data_path": str(DATA_PATH),
         "catalog_path": str(CATALOG_PATH),
@@ -1093,6 +1397,35 @@ def mni_template_file(template: str):
     path = export_template_nifti(template)
     return FileResponse(path, media_type="application/octet-stream", filename=path.name)
 
+def paint_map_slice(image, map_id, data_shape, orientation, slice_index, threshold, cool=False):
+    """Blend one cached parcel map slice onto the PNG: warm (red->yellow) or cool (blue->cyan)."""
+    map_path = GENE_MAP_DIR / f"{map_id}.nii.gz"
+    if not map_path.exists():
+        return
+    map_image = nib.load(str(map_path))
+    if map_image.shape != data_shape:
+        return
+    _map_raw, map_display = slice_to_display(np.asarray(map_image.dataobj, dtype=np.float32), orientation, slice_index)
+    map_display = np.nan_to_num(map_display)
+    floor = 0.0 if threshold is None else float(threshold)
+    shown = (map_display >= floor) & (map_display != 0)
+    if not shown.any():
+        return
+    # Semi-transparent so anatomy (and the other overlay) stays visible.
+    t = np.clip((map_display - floor) / max(float(map_display[shown].max()) - floor, 1e-6), 0, 1)
+    rgba = np.zeros((*map_display.shape, 4), dtype=np.uint8)
+    if cool:
+        rgba[..., 0] = (20 + 40 * t).astype(np.uint8)
+        rgba[..., 1] = (110 + 140 * t).astype(np.uint8)
+        rgba[..., 2] = 255
+    else:
+        rgba[..., 0] = 255
+        rgba[..., 1] = (40 + 200 * t).astype(np.uint8)
+        rgba[..., 2] = (30 * t).astype(np.uint8)
+    rgba[..., 3] = np.where(shown, 150, 0)
+    overlay = Image.fromarray(rgba, "RGBA").resize(image.size, Image.Resampling.NEAREST)
+    image.paste(overlay, (0, 0), overlay)
+
 @app.get("/mni/slice")
 def mni_slice(
     template: str = "brain_2mm",
@@ -1102,6 +1435,8 @@ def mni_slice(
     category: str | None = None,
     categories: str | None = None,
     threshold: float | None = None,
+    map_id: str | None = Query(None, pattern="^[0-9a-f]+$"),
+    cool_map_id: str | None = Query(None, pattern="^[0-9a-f]+$"),
     annotations: bool = True,
 ):
     meta = get_mni_image(template)
@@ -1116,6 +1451,10 @@ def mni_slice(
     rgb = normalize_slice(display, config["kind"])
     scale = 3 if max(rgb.shape[:2]) <= 140 else 2
     image = Image.fromarray(rgb, "RGB").resize((rgb.shape[1] * scale, rgb.shape[0] * scale), Image.Resampling.NEAREST)
+    if map_id:
+        paint_map_slice(image, map_id, data.shape, orientation, slice_index, threshold)
+    if cool_map_id:
+        paint_map_slice(image, cool_map_id, data.shape, orientation, slice_index, threshold, cool=True)
     draw = ImageDraw.Draw(image, "RGBA")
 
     center_voxel = [data.shape[0] // 2, data.shape[1] // 2, data.shape[2] // 2]

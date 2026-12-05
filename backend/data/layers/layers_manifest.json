@@ -1,0 +1,87 @@
+{
+  "generated": "2026-12-05",
+  "sources": [
+    {
+      "id": "ahba",
+      "title": "Allen Human Brain Atlas gene expression (abagen, Desikan-Killiany)",
+      "url": "https://github.com/saratheriver/enigma-extra/tree/master/ahba",
+      "citation": "Hawrylycz MJ et al. (2012) An anatomically comprehensive atlas of the adult human brain transcriptome. Nature 489:391-399. Processed with abagen (Markello RD et al. (2021) eLife 10:e72129) as distributed by the ENIGMA Toolbox (Lariviere S et al. (2021) Nature Methods 18:698-700).",
+      "license": "Allen Institute for Brain Science terms of use (https://alleninstitute.org/terms-of-use/)",
+      "notes": "Six donors, abagen-normalised expression (0-1 scaled) per DK parcel. R frontal pole and R temporal pole have no samples (empty). Genes with differential stability r <= 0.2 are flagged as low stability."
+    },
+    {
+      "id": "enigma",
+      "title": "ENIGMA case-control cortical thickness and subcortical volume (ENIGMA Toolbox)",
+      "url": "https://github.com/MICA-MNI/ENIGMA/tree/master/enigmatoolbox/datasets/summary_statistics",
+      "citation": "Lariviere S et al. (2021) The ENIGMA Toolbox: multiscale neural contextualization of multisite neuroimaging datasets. Nature Methods 18:698-700; and the per-disorder ENIGMA working-group meta-analyses (Parkinson's, Epilepsy, Schizophrenia, Bipolar, MDD).",
+      "license": "BSD-3-Clause (ENIGMA Toolbox repository)",
+      "notes": "d = ICV-corrected Cohen's d, patients minus controls (negative = thinner/smaller in patients); schizophrenia signs flipped to this convention. Lateral ventricles dropped. se/n are passed through as published: missing for schizophrenia and not on the d scale for the Parkinson's subcortical file. The ENIGMA Toolbox has no Alzheimer's data."
+    },
+    {
+      "id": "qsm",
+      "title": "7T QSM average model (magnetic susceptibility)",
+      "url": "https://imaging.org.au/uploads/Human7T/qsmModel_L14_gre-7T-weightedMeanOfAllEchoes-asym-mincanon_v0.8.nii",
+      "citation": "Bollmann S et al. (2017) GRE and QSM average 7T model. The University of Queensland. doi:10.14264/uql.2017.178",
+      "license": "Not verified",
+      "notes": "Average of young healthy adults (n=29, 26.6 +/- 3.8 y). Units: model units, not ppm (the MINC file has valid_range 0..250 and no units; the ppm scale is unknown). Values are relative to the constant background (88.73), which stands for zero susceptibility, so sign and ranking are preserved. The model is in its own native space, not MNI: it was aligned to MNI152 (FSL 2 mm T1 brain) with an approximate 9-dof mutual-information affine computed by the build script (mni_to_model_affine, MNI mm -> model mm), then resampled to the DK atlas grid (continuous interpolation). Per-parcel mean/median over voxels inside the model's brain mask; the 120 mm axial field of view truncates the vertex and inferior brain (see voxels).",
+      "mni_to_model_affine": [
+        [
+          1.04673,
+          0.00724,
+          -0.00075,
+          -0.70182
+        ],
+        [
+          -0.00792,
+          0.94941,
+          -0.14639,
+          15.65484
+        ],
+        [
+          -0.00039,
+          0.14564,
+          0.95436,
+          -14.33565
+        ],
+        [
+          0.0,
+          0.0,
+          0.0,
+          1.0
+        ]
+      ]
+    }
+  ],
+  "diseases": [
+    {
+      "id": "parkinsons",
+      "label": "Parkinson's disease",
+      "thickness_file": "parkinsons_case-controls_CortThick_PDvsCN.csv",
+      "volume_file": "parkinsons_case-controls_Subvol_PDvsCN.csv"
+    },
+    {
+      "id": "epilepsy",
+      "label": "Epilepsy (all)",
+      "thickness_file": "allepi_case-controls_CortThick.csv",
+      "volume_file": "allepi_case-controls_SubVol.csv"
+    },
+    {
+      "id": "schizophrenia",
+      "label": "Schizophrenia",
+      "thickness_file": "Schizophrenia_case-controls_CortThick.csv",
+      "volume_file": "Schizophrenia_case-control_SubVol.csv"
+    },
+    {
+      "id": "bipolar",
+      "label": "Bipolar disorder (adult / type I)",
+      "thickness_file": "bd_case-controls_CortThick_adult.csv",
+      "volume_file": "bd_case-controls_SubVol_typeI.csv"
+    },
+    {
+      "id": "depression",
+      "label": "Major depressive disorder (adult)",
+      "thickness_file": "mddadult_case-controls_CortThick.csv",
+      "volume_file": "mdd_case-controls_SubVol.csv"
+    }
+  ]
+}

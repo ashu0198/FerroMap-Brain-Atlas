@@ -46,6 +46,8 @@ def test_status_and_summary(client):
     summary = client.get("/summary").json()
     assert summary["atlas"]["name"] == "Desikan-Killiany"
     assert summary["sources"] and all(len(item["sha256"]) == 12 and item["rows"] > 0 for item in summary["sources"])
+    assert summary["version"] == main.APP_VERSION == "1.1.0"
+    assert summary["data_generated"]
 
 
 def test_gene(client):
@@ -62,6 +64,17 @@ def test_region(client):
     ordered = [(-gene["z_score"], gene["gene_rank"]) for gene in body["genes"]]
     assert body["genes"] and ordered == sorted(ordered)
     assert client.get("/region", params={"name": "not-a-region"}).status_code == 404
+
+
+def test_region_profile(client):
+    profile = client.get("/region", params={"name": "pallidum", "hemisphere": "R", "gene": "gpx4"}).json()["profile"]
+    if main.QSM_PATH.exists():
+        assert profile["iron"]["score"] > 0 and profile["iron"]["unit"]
+    assert {row["disease"] for row in profile["atrophy"]} == {"parkinsons", "epilepsy", "schizophrenia", "bipolar", "depression"}
+    assert profile["expression"]["gene"] == "GPX4" and profile["expression"]["low_stability"] is True
+    assert client.get("/region", params={"name": "pallidum", "hemisphere": "R"}).json()["profile"]["expression"] is None
+    # R frontal pole has no AHBA samples.
+    assert client.get("/region", params={"name": "frontalpole", "hemisphere": "R", "gene": "GPX4"}).json()["profile"]["expression"] is None
 
 
 def test_gene_map_file_round_trip(client):
