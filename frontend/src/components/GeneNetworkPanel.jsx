@@ -100,6 +100,8 @@ export default function GeneNetworkPanel({
       cyRef.current = cytoscape({
         container: containerRef.current,
         elements: [...network.nodes, ...network.edges],
+        // Keeps a lone or tiny neighborhood from zooming in to giant nodes when we frame it.
+        maxZoom: 2.5,
         style: [
           {
             selector: 'node',
@@ -178,7 +180,7 @@ export default function GeneNetworkPanel({
 
       const selected = applyNetworkState(cy, selectedGene, activeCategories, includeCombined);
       if (selected?.id) {
-        cy.center(cy.getElementById(selected.id));
+        cy.fit(cy.getElementById(selected.id).closedNeighborhood(), 24);
       }
     }
 
@@ -201,7 +203,7 @@ export default function GeneNetworkPanel({
     if (selected?.id) {
       cy.stop();
       cy.animate({
-        center: { eles: cy.getElementById(selected.id) },
+        fit: { eles: cy.getElementById(selected.id).closedNeighborhood(), padding: 24 },
         duration: 220,
       });
     }

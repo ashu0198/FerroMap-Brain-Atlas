@@ -1,5 +1,4 @@
-import { startTransition, useDeferredValue, useEffect, useMemo, useState } from 'react';
-import BrainBrowserViewer from './components/BrainBrowserViewer';
+import { Suspense, lazy, startTransition, useDeferredValue, useEffect, useMemo, useState } from 'react';
 import LeftSidebar from './components/LeftSidebar';
 import RightSidebar from './components/RightSidebar';
 import TopBar from './components/TopBar';
@@ -7,9 +6,11 @@ import AIAssistantPanel from './components/AIAssistantPanel';
 import KnowledgeExplorer from './components/KnowledgeExplorer';
 import { API_BASE, DEFAULT_GENE, GENE_GROUP_ORDER, GROUP_META, ORIENTATIONS } from './constants';
 import { useFerroAtlas } from './hooks/useFerroAtlas';
-import { searchFerroMap } from './hooks/useFerroMapData';
 import { mniToVoxel } from './lib/brain';
+import { hasMeaningfulSearchResults, searchFerroMap } from './lib/knowledge';
 import { loadFerroData } from './utils/loadFerroData';
+// Niivue is large; only fetch it when the interactive viewer is switched on.
+const NiivueViewer = lazy(() => import('./components/NiivueViewer'));
 
 const DEFAULT_GROUP_STATE = {
   driver: true,
@@ -58,44 +59,51 @@ function mergeSlicePositions(current, next) {
   return changed ? merged : current;
 }
 
-function hasMeaningfulSearchResults(results) {
-  if (!results) return false;
+// Shareable state: ?gene=&view=&orientation=&template=&z=&slice= (slice applies to the initial orientation).
+const INITIAL_URL = new URLSearchParams(window.location.search);
+const INITIAL_GENE = (INITIAL_URL.get('gene') || DEFAULT_GENE).trim().toUpperCase() || DEFAULT_GENE;
+const INITIAL_ORIENTATION = ORIENTATIONS.includes(INITIAL_URL.get('orientation')) ? INITIAL_URL.get('orientation') : 'axial';
+const INITIAL_THRESHOLD = Number.isFinite(Number.parseFloat(INITIAL_URL.get('z'))) ? Math.max(0, Number.parseFloat(INITIAL_URL.get('z'))) : 2;
+const INITIAL_SLICE = Number.parseInt(INITIAL_URL.get('slice'), 10);
 
-  return Boolean(
-    results.gene
-    || results.region
-    || results.mechanism
-    || results.vulnerability
-    || results.evidence
-    || results.pathwayEntry
-    || (Array.isArray(results.disease) && results.disease.length)
-    || (Array.isArray(results.networkEdges) && results.networkEdges.length),
-  );
+function csvCell(value) {
+  const text = String(value ?? '');
+  return /[",\n]/.test(text) ? `"${text.replace(/"/g, '""')}"` : text;
+}
+
+function downloadBlob(blob, filename) {
+  const url = URL.createObjectURL(blob);
+  const link = document.createElement('a');
+  link.href = url;
+  link.download = filename;
+  link.click();
+  URL.revokeObjectURL(url);
 }
 
 export default function App() {
-  const [geneInput, setGeneInput] = useState(DEFAULT_GENE);
-  const [selectedGene, setSelectedGene] = useState(DEFAULT_GENE);
-  const [orientation, setOrientation] = useState('axial');
-  const [templateId, setTemplateId] = useState('brain_2mm');
-  const [slicePositions, setSlicePositions] = useState({
+  const [geneInput, setGeneInput] = useState(INITIAL_GENE);
+  const [selectedGene, setSelectedGene] = useState(INITIAL_GENE);
+  const [orientation, setOrientation] = useState(INITIAL_ORIENTATION);
+  const [templateId, setTemplateId] = useState(INITIAL_URL.get('template') || 'brain_2mm');
+  const [slicePositions, setSlicePositions] = useState(() => ({
     axial: 45,
     coronal: 62,
     sagittal: 45,
-  });
-  const [threshold, setThreshold] = useState(2);
-  const [autoCenter, setAutoCenter] = useState(true);
+    ...(Number.isFinite(INITIAL_SLICE) ? { [INITIAL_ORIENTATION]: INITIAL_SLICE } : {}),
+  }));
+  const [threshold, setThreshold] = useState(INITIAL_THRESHOLD);
+  // A shared slice would be overridden by auto-focus, so start with it off.
+  const [autoCenter, setAutoCenter] = useState(!Number.isFinite(INITIAL_SLICE));
   const [includeCombined, setIncludeCombined] = useState(true);
   const [smoothingEnabled, setSmoothingEnabled] = useState(true);
   const [selectedGroups, setSelectedGroups] = useState(DEFAULT_GROUP_STATE);
   const [brainbrowserMode, setBrainbrowserMode] = useState(false);
 
   const [data, setData] = useState(null);
-  const [activeView, setActiveView] = useState('brain');
+  const [activeView, setActiveView] = useState(['network', 'pathways'].includes(INITIAL_URL.get('view')) ? INITIAL_URL.get('view') : 'brain');
   const [selectedRegion, setSelectedRegion] = useState(null);
   const [searchResults, setSearchResults] = useState(null);
   const [aiVisible, setAiVisible] = useState(false);
-  const [aiResponse, setAIResponse] = useState('');
   const dataReady = Boolean(data);
   const effectiveData = data || EMPTY_FERRO_DATA;
 
@@ -256,6 +264,21 @@ export default function App() {
     setSlicePositions((current) => mergeSlicePositions(current, { [orientation]: nextSlice }));
   }, [autoCenter, filteredRows, orientation, selectedTemplate, visibleRows]);
 
+  useEffect(() => {
+    const params = new URLSearchParams({
+      gene: selectedGene,
+      view: activeView,
+      orientation,
+      template: templateId,
+      z: threshold.toFixed(2),
+      slice: String(sliceIndex),
+    });
+    const timer = setTimeout(() => {
+      window.history.replaceState(null, '', `${window.location.pathname}?${params}${window.location.hash}`);
+    }, 250);
+    return () => clearTimeout(timer);
+  }, [activeView, orientation, selectedGene, sliceIndex, templateId, threshold]);
+
   const topScore = visibleRows.length ? Number(visibleRows[0].z_score).toFixed(2) : '0.00';
   const stageError = error || geneMapError;
   const fallbackSliceUrl = useMemo(() => {
@@ -273,6 +296,24 @@ export default function App() {
     }
     return `${API_BASE}/mni/slice?${params.toString()}`;
   }, [activeMapCategories, orientation, selectedGene, selectedTemplate, sliceIndex, threshold]);
+
+  function exportCsv() {
+    const header = ['gene', 'region', 'hemisphere', 'category', 'region_z', 'x', 'y', 'z'];
+    const lines = visibleRows.map((row) => [
+      row.gene || selectedGene, row.atlas_region, row.hemisphere, row.category, row.z_score, row.x, row.y, row.z,
+    ].map(csvCell).join(','));
+    downloadBlob(new Blob([[header.join(','), ...lines].join('\n')], { type: 'text/csv' }), `${selectedGene}_regions.csv`);
+  }
+
+  async function exportPng() {
+    try {
+      const response = await fetch(fallbackSliceUrl);
+      if (!response.ok) throw new Error(`HTTP ${response.status}`);
+      downloadBlob(await response.blob(), `${selectedGene}_${orientation}_${sliceIndex}.png`);
+    } catch (err) {
+      console.error('PNG export failed:', err);
+    }
+  }
 
   function selectGene(nextGene) {
     const cleanGene = String(nextGene || '').trim().toUpperCase();
@@ -318,78 +359,35 @@ export default function App() {
       return;
     }
 
-    const gene = Array.isArray(effectiveData.genes)
-      ? effectiveData.genes.find((g) => g?.gene?.toLowerCase() === q)
-      : null;
-    const regionSource = Array.isArray(effectiveData.regions)
-      ? effectiveData.regions
-      : Array.isArray(effectiveData.regions?.entries)
-        ? effectiveData.regions.entries
-        : [];
-    const region = regionSource.find((r) => r?.region?.toLowerCase() === q) || null;
-
+    const gene = effectiveData.genes.find((g) => g?.gene?.toLowerCase() === q);
     if (gene?.gene) {
       selectGene(gene.gene);
     }
+    setSelectedRegion(effectiveData.regions.find((r) => r?.region?.toLowerCase() === q) || null);
 
-    if (region) {
-      setSelectedRegion(region);
-    } else {
-      setSelectedRegion(null);
-    }
-
-    const results = searchFerroMap(
-      {
-        ...effectiveData,
-        regions: regionSource,
-      },
-      q,
-    );
+    const results = searchFerroMap(effectiveData, q);
     setSearchResults(hasMeaningfulSearchResults(results) ? results : null);
   }
 
-  function askAI(query) {
-    const normalizedQuery = String(query || '').trim();
-    const result = {
-      genes: effectiveData?.genes,
-      regions: Array.isArray(effectiveData?.regions?.entries) ? effectiveData.regions.entries : effectiveData?.regions,
-      pathways: effectiveData?.pathways,
-      disease: effectiveData?.disease,
-    };
-
-    void result;
-
-    setAIResponse('Processing...');
-
-    setTimeout(() => {
-      setAIResponse(normalizedQuery ? 'Relevant ferroptosis information retrieved.' : 'Relevant ferroptosis information retrieved.');
-    }, 500);
+  function changeView(view) {
+    setActiveView(view);
+    // Picking Brain returns to the slice view, so drop any search overlay covering it.
+    if (view === 'brain') setSearchResults(null);
   }
 
-  // Determine whether to show the knowledge overlay
-  const showKnowledge = (activeView !== 'brain' && activeView !== 'ai') || hasMeaningfulSearchResults(searchResults);
+  const showKnowledge = activeView !== 'brain' || hasMeaningfulSearchResults(searchResults);
   const showAI = aiVisible && dataReady;
 
   return (
     <main className="app-shell">
       <TopBar
-        threshold={threshold}
-        maxThreshold={maxThreshold}
         visibleCount={visibleRows.length}
         totalCount={filteredRows.length}
-        autoCenter={autoCenter}
-        includeCombined={includeCombined}
-        smoothingEnabled={smoothingEnabled}
-        onThresholdChange={setThreshold}
-        onAutoCenterChange={setAutoCenter}
-        onIncludeCombinedChange={setIncludeCombined}
-        onSmoothingChange={setSmoothingEnabled}
         activeView={activeView}
-        onViewChange={setActiveView}
+        onViewChange={changeView}
         onSearch={handleSearch}
-        aiVisible={aiVisible}
+        aiVisible={showAI}
         onAIToggle={() => setAiVisible((v) => !v)}
-        ferroDataLoaded={dataReady}
       />
 
       <LeftSidebar
@@ -408,6 +406,15 @@ export default function App() {
         selectedGene={selectedGene}
         brainbrowserMode={brainbrowserMode}
         onBrainbrowserModeChange={setBrainbrowserMode}
+        threshold={threshold}
+        maxThreshold={maxThreshold}
+        onThresholdChange={setThreshold}
+        autoCenter={autoCenter}
+        onAutoCenterChange={setAutoCenter}
+        includeCombined={includeCombined}
+        onIncludeCombinedChange={setIncludeCombined}
+        smoothingEnabled={smoothingEnabled}
+        onSmoothingChange={setSmoothingEnabled}
       />
 
       <section className="stage-shell">
@@ -420,7 +427,11 @@ export default function App() {
             <span>{selectedTemplate?.label || 'MNI template'}</span>
             <span>{orientation}</span>
             <span>{smoothingEnabled ? 'Smoothed 6 mm' : 'Raw map'}</span>
-            <span>Top Z {topScore}</span>
+            <span title="Highest region enrichment Z among visible regions">Top Region Z {topScore}</span>
+            <div className="export-actions">
+              <button type="button" onClick={exportCsv} disabled={!visibleRows.length}>CSV</button>
+              <button type="button" onClick={exportPng} disabled={!fallbackSliceUrl}>PNG</button>
+            </div>
           </div>
         </div>
 
@@ -431,7 +442,8 @@ export default function App() {
         ) : selectedTemplate && (
           brainbrowserMode ? (
             <div className="brainbrowser-stage">
-              <BrainBrowserViewer
+              <Suspense fallback={<div className="scene-placeholder">Loading 3D viewer...</div>}>
+              <NiivueViewer
                 template={selectedTemplate}
                 geneMap={geneMap}
                 selectedGene={selectedGene}
@@ -447,6 +459,7 @@ export default function App() {
                 fallbackOrientation={orientation}
                 fallbackTemplate={selectedTemplate}
               />
+              </Suspense>
             </div>
           ) : (
             <div className="static-mni-slice">
@@ -459,13 +472,10 @@ export default function App() {
         {showKnowledge && (
           <div className="knowledge-overlay">
             <KnowledgeExplorer
-              data={{
-                ...effectiveData,
-                regions: Array.isArray(effectiveData?.regions?.entries) ? effectiveData.regions.entries : effectiveData?.regions,
-              }}
+              data={effectiveData}
               searchResults={searchResults}
               activeView={activeView}
-              onViewChange={setActiveView}
+              onViewChange={changeView}
               selectedRegion={selectedRegion}
             />
           </div>
@@ -478,7 +488,7 @@ export default function App() {
               : geneMapLoading
                 ? `Generating voxel map for ${selectedGene}...`
                 : activeMapCategories.length === 0
-                  ? 'Enable at least one FAIR gene class to render the continuous expression heatmap.'
+                  ? 'Enable at least one FAIR gene class to render the region enrichment map.'
                   : `${visibleRows.length} highlighted region${visibleRows.length === 1 ? '' : 's'} above threshold.`}
           </div>
 
@@ -521,16 +531,12 @@ export default function App() {
         onGeneSelect={selectGene}
         includeCombined={includeCombined}
         summary={summary}
+        geneRows={geneRows}
+        knownGenes={allMappedGenes}
       />
 
       {/* AI Assistant floating panel */}
-      <AIAssistantPanel
-        data={effectiveData}
-        visible={showAI}
-        onClose={() => setAiVisible(false)}
-        onAskAI={askAI}
-        aiResponse={aiResponse}
-      />
+      <AIAssistantPanel data={effectiveData} atlasGenes={allMappedGenes} visible={showAI} onClose={() => setAiVisible(false)} />
     </main>
   );
 }

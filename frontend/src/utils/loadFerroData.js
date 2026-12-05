@@ -1,23 +1,29 @@
-export async function loadFerroData() {
-  const safeFetch = async (url) => {
-    try {
-      const res = await fetch(url);
-      if (!res.ok) throw new Error(url);
-      return await res.json();
-    } catch (e) {
-      console.error('Load error:', url, e);
-      return null;
-    }
-  };
+const DATA_FILES = {
+  regions: 'brain_region_ferroptosis.json',
+  genes: 'integrated_gene_ferroptosis_dataset.json',
+  mechanisms: 'ferroptosis_neurodegeneration_dataset.json',
+  disease: 'disease_mapping.json',
+  evidence: 'evidence_layer.json',
+  network: 'gene_network.json',
+  pathways: 'gene_pathways.json',
+  vulnerability: 'region_vulnerability.json',
+};
 
-  return {
-    regions: await safeFetch('/data/brain_region_ferroptosis.json'),
-    genes: await safeFetch('/data/integrated_gene_ferroptosis_dataset.json'),
-    mechanisms: await safeFetch('/data/ferroptosis_neurodegeneration_dataset.json'),
-    disease: await safeFetch('/data/disease_mapping.json'),
-    evidence: await safeFetch('/data/evidence_layer.json'),
-    network: await safeFetch('/data/gene_network.json'),
-    pathways: await safeFetch('/data/gene_pathways.json'),
-    vulnerability: await safeFetch('/data/region_vulnerability.json'),
-  };
+export async function loadFerroData() {
+  const entries = await Promise.all(
+    Object.entries(DATA_FILES).map(async ([key, file]) => {
+      try {
+        const res = await fetch(`/data/${file}`);
+        if (!res.ok) throw new Error(`HTTP ${res.status}`);
+        const json = await res.json();
+        // brain_region_ferroptosis.json wraps its rows in { entries }; every other file is a bare array.
+        return [key, Array.isArray(json) ? json : json?.entries ?? []];
+      } catch (error) {
+        console.error('Load error:', file, error);
+        return [key, []];
+      }
+    }),
+  );
+
+  return Object.fromEntries(entries);
 }

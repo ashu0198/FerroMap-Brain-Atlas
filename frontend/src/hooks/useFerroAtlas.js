@@ -1,7 +1,7 @@
 import { useEffect, useRef, useState } from 'react';
 import { API_BASE } from '../constants';
 
-async function readJson(path, signal) {
+export async function readJson(path, signal) {
   const response = await fetch(path, { signal });
   if (!response.ok) {
     throw new Error(`Request failed: ${path}`);

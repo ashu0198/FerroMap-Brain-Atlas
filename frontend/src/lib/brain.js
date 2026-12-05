@@ -2,8 +2,55 @@ export function clamp(value, min = 0, max = 1) {
   return Math.min(max, Math.max(min, value));
 }
 
+// Desikan-Killiany atlas labels are concatenated lowercase (e.g. "caudalmiddlefrontal").
+const DK_REGION_NAMES = {
+  accumbensarea: 'Nucleus accumbens',
+  amygdala: 'Amygdala',
+  bankssts: 'Banks of superior temporal sulcus',
+  brainstem: 'Brainstem',
+  caudalanteriorcingulate: 'Caudal anterior cingulate',
+  caudalmiddlefrontal: 'Caudal middle frontal',
+  caudate: 'Caudate',
+  cuneus: 'Cuneus',
+  entorhinal: 'Entorhinal',
+  frontalpole: 'Frontal pole',
+  fusiform: 'Fusiform',
+  hippocampus: 'Hippocampus',
+  inferiorparietal: 'Inferior parietal',
+  inferiortemporal: 'Inferior temporal',
+  insula: 'Insula',
+  isthmuscingulate: 'Isthmus cingulate',
+  lateraloccipital: 'Lateral occipital',
+  lateralorbitofrontal: 'Lateral orbitofrontal',
+  lingual: 'Lingual',
+  medialorbitofrontal: 'Medial orbitofrontal',
+  middletemporal: 'Middle temporal',
+  pallidum: 'Pallidum',
+  paracentral: 'Paracentral',
+  parahippocampal: 'Parahippocampal',
+  parsopercularis: 'Pars opercularis',
+  parsorbitalis: 'Pars orbitalis',
+  parstriangularis: 'Pars triangularis',
+  pericalcarine: 'Pericalcarine',
+  postcentral: 'Postcentral',
+  posteriorcingulate: 'Posterior cingulate',
+  precentral: 'Precentral',
+  precuneus: 'Precuneus',
+  putamen: 'Putamen',
+  rostralanteriorcingulate: 'Rostral anterior cingulate',
+  rostralmiddlefrontal: 'Rostral middle frontal',
+  superiorfrontal: 'Superior frontal',
+  superiorparietal: 'Superior parietal',
+  superiortemporal: 'Superior temporal',
+  supramarginal: 'Supramarginal',
+  temporalpole: 'Temporal pole',
+  thalamusproper: 'Thalamus',
+  transversetemporal: 'Transverse temporal',
+};
+
 export function formatRegionName(name = '') {
-  return String(name)
+  const key = String(name);
+  return DK_REGION_NAMES[key] || key
     .replace(/([a-z])([A-Z])/g, '$1 $2')
     .replace(/\b\w/g, (letter) => letter.toUpperCase());
 }
@@ -22,7 +69,9 @@ export function getPlaneSize(shape = [], orientation = 'axial', maxSpan = 10.8) 
 
 export function mniToVoxel(inverseAffine = [], coordinates = [0, 0, 0]) {
   const xyz = [...coordinates, 1];
+  // Only the 3 spatial rows; the homogeneous 4th row would break callers that check voxel bounds.
   return inverseAffine
+    .slice(0, 3)
     .map((row) => row.reduce((sum, value, index) => sum + value * xyz[index], 0))
     .map((value) => Math.round(value));
 }

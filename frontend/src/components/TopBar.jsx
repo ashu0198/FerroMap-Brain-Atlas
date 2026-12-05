@@ -1,15 +1,4 @@
-import { Brain, Dna, Focus, Layers3, Route, SlidersHorizontal, Sparkles, AlertTriangle, Bot, Search } from 'lucide-react';
-
-function ToggleChip({ icon: Icon, checked, label, onChange }) {
-  return (
-    <label className={`toggle-chip ${checked ? 'is-active' : ''}`}>
-      <input type="checkbox" checked={checked} onChange={(event) => onChange(event.target.checked)} />
-      <span className="toggle-chip__visual" />
-      <Icon size={16} strokeWidth={1.9} />
-      <span>{label}</span>
-    </label>
-  );
-}
+import { Brain, Dna, Route, Bot, Search } from 'lucide-react';
 
 const NAV_ITEMS = [
   { key: 'brain', label: 'Brain', icon: Brain },
@@ -19,104 +8,67 @@ const NAV_ITEMS = [
 ];
 
 export default function TopBar({
-  threshold,
-  maxThreshold,
   visibleCount,
   totalCount,
-  autoCenter,
-  includeCombined,
-  smoothingEnabled,
-  onThresholdChange,
-  onAutoCenterChange,
-  onIncludeCombinedChange,
-  onSmoothingChange,
-  // New props
   activeView,
   onViewChange,
   onSearch,
   aiVisible,
   onAIToggle,
-  ferroDataLoaded,
 }) {
   return (
     <header className="top-bar">
       <div className="top-bar__title">
-        <div className="top-bar__icon">
-          <SlidersHorizontal size={18} strokeWidth={2} />
-        </div>
+        <img className="top-bar__logo" src="/logo.svg" alt="" width="36" height="36" />
         <div>
-          <strong>FerroMap Brain Atlas</strong>
+          <h1>FerroMap Brain Atlas</h1>
           <span>{visibleCount} of {totalCount} regional hits visible</span>
         </div>
       </div>
 
       {/* Global search bar */}
       <div className="top-bar__search">
-        <div className="global-search-form">
+        <form
+          className="global-search-form"
+          role="search"
+          onSubmit={(e) => {
+            e.preventDefault();
+            onSearch?.(e.currentTarget.elements.namedItem('q').value);
+          }}
+        >
           <Search size={16} className="global-search-form__icon" />
           <input
             id="global-search"
-            type="text"
+            name="q"
+            type="search"
             placeholder="Search gene or brain region..."
-            onChange={(e) => onSearch?.(e.target.value)}
+            aria-label="Search gene or brain region"
+            onChange={(e) => {
+              if (!e.target.value) onSearch?.('');
+            }}
           />
-        </div>
+        </form>
       </div>
 
       {/* Navigation tabs */}
       <nav className="top-bar__nav">
-        {NAV_ITEMS.map(({ key, label, icon: Icon }) => (
-          <button
-            key={key}
-            type="button"
-            className={`nav-tab ${activeView === key ? 'nav-tab--active' : ''}`}
-            onClick={() => {
-              if (key === 'ai') {
-                onAIToggle?.();
-                onViewChange?.('ai');
-                return;
-              }
-              onViewChange?.(key);
-            }}
-          >
-            <Icon size={14} />
-            <span>{label}</span>
-          </button>
-        ))}
+        {NAV_ITEMS.map(({ key, label, icon: Icon }) => {
+          const isAI = key === 'ai';
+          const active = isAI ? aiVisible : activeView === key;
+          return (
+            <button
+              key={key}
+              type="button"
+              aria-pressed={active}
+              className={`nav-tab ${isAI ? 'nav-tab--ai' : ''} ${active ? 'nav-tab--active' : ''}`}
+              onClick={() => (isAI ? onAIToggle?.() : onViewChange?.(key))}
+            >
+              <Icon size={14} />
+              <span>{label}</span>
+            </button>
+          );
+        })}
       </nav>
-
-      {/* Threshold control */}
-      <div className="threshold-control">
-        <div className="threshold-control__label">
-          <span>Threshold</span>
-          <strong>Z {threshold.toFixed(2)}</strong>
-        </div>
-        <input
-          type="range"
-          min="0"
-          max={Math.max(maxThreshold, 0.5)}
-          step="0.05"
-          value={threshold}
-          onChange={(event) => onThresholdChange(Number(event.target.value))}
-        />
-      </div>
-
-      <div className="top-bar__toggles">
-        <ToggleChip icon={Focus} checked={autoCenter} label="Auto-focus slice" onChange={onAutoCenterChange} />
-        <ToggleChip
-          icon={Layers3}
-          checked={includeCombined}
-          label="Atlas composite"
-          onChange={onIncludeCombinedChange}
-        />
-        <ToggleChip
-          icon={Sparkles}
-          checked={smoothingEnabled}
-          label="Smooth map"
-          onChange={onSmoothingChange}
-        />
-        {aiVisible && ferroDataLoaded ? <span className="nav-tab__dot" /> : null}
-      </div>
     </header>
   );
 }
