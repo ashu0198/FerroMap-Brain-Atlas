@@ -5,12 +5,14 @@ import TopBar from './components/TopBar';
 import AIAssistantPanel from './components/AIAssistantPanel';
 import KnowledgeExplorer from './components/KnowledgeExplorer';
 import { API_BASE, DEFAULT_GENE, GENE_GROUP_ORDER, GROUP_META, ORIENTATIONS } from './constants';
-import { useFerroAtlas } from './hooks/useFerroAtlas';
+import { readJson, useFerroAtlas } from './hooks/useFerroAtlas';
 import { mniToVoxel } from './lib/brain';
 import { hasMeaningfulSearchResults, searchFerroMap } from './lib/knowledge';
 import { loadFerroData } from './utils/loadFerroData';
-// Niivue is large; only fetch it when the interactive viewer is switched on.
+import { LAYER_IDS, layerQuery, parseGeneSet, regionsAboveThreshold, surfaceQuery } from './lib/layers';
+// Niivue is large; only fetch it when the interactive viewer or cortical surface is switched on.
 const NiivueViewer = lazy(() => import('./components/NiivueViewer'));
+const SurfaceViewer = lazy(() => import('./components/SurfaceViewer'));
 
 const DEFAULT_GROUP_STATE = {
   driver: true,
@@ -65,6 +67,12 @@ const INITIAL_GENE = (INITIAL_URL.get('gene') || DEFAULT_GENE).trim().toUpperCas
 const INITIAL_ORIENTATION = ORIENTATIONS.includes(INITIAL_URL.get('orientation')) ? INITIAL_URL.get('orientation') : 'axial';
 const INITIAL_THRESHOLD = Number.isFinite(Number.parseFloat(INITIAL_URL.get('z'))) ? Math.max(0, Number.parseFloat(INITIAL_URL.get('z'))) : 2;
 const INITIAL_SLICE = Number.parseInt(INITIAL_URL.get('slice'), 10);
+const INITIAL_LAYER = LAYER_IDS.includes(INITIAL_URL.get('layer')) ? INITIAL_URL.get('layer') : 'enrichment';
+const INITIAL_DISEASE = INITIAL_URL.get('disease') || 'parkinsons';
+const INITIAL_GENE_SET = INITIAL_URL.get('genes') || '';
+const INITIAL_IRON_OVERLAY = INITIAL_URL.get('iron') === '1';
+// 3D view: '' = static slice, 'volume' = Niivue multiplanar, 'surface' = cortical surface.
+const INITIAL_VIEW_3D = ['volume', 'surface'].includes(INITIAL_URL.get('view3d')) ? INITIAL_URL.get('view3d') : '';
 
 function csvCell(value) {
   const text = String(value ?? '');
@@ -97,7 +105,22 @@ export default function App() {
   const [includeCombined, setIncludeCombined] = useState(true);
   const [smoothingEnabled, setSmoothingEnabled] = useState(true);
   const [selectedGroups, setSelectedGroups] = useState(DEFAULT_GROUP_STATE);
-  const [brainbrowserMode, setBrainbrowserMode] = useState(false);
+  const [view3d, setView3d] = useState(INITIAL_VIEW_3D);
+  const [layer, setLayer] = useState(INITIAL_LAYER);
+  const [disease, setDisease] = useState(INITIAL_DISEASE);
+  const [geneSet, setGeneSet] = useState(INITIAL_GENE_SET);
+  const [ironOverlay, setIronOverlay] = useState(INITIAL_IRON_OVERLAY);
+  const [ironMap, setIronMap] = useState(null);
+  const layerMode = layer !== 'enrichment';
+  // "Gene enrichment" and "Iron (QSM)" can be shown alone or together on the same DK atlas view.
+  const ironPrimary = layer === 'iron';
+  const showIronOverlay = ironOverlay && !ironPrimary;
+  const enrichmentOn = layer === 'enrichment';
+  const ironOn = ironPrimary || showIronOverlay;
+  const currentLayerQuery = useMemo(
+    () => layerQuery({ layer, gene: selectedGene, geneSet, disease }),
+    [disease, geneSet, layer, selectedGene],
+  );
 
   const [data, setData] = useState(null);
   const [activeView, setActiveView] = useState(['network', 'pathways'].includes(INITIAL_URL.get('view')) ? INITIAL_URL.get('view') : 'brain');
@@ -136,6 +159,12 @@ export default function App() {
     }
     return next;
   }, [includeCombined, selectedGroups]);
+  const primarySurfaceQuery = useMemo(
+    () => (view3d === 'surface'
+      ? surfaceQuery({ layer, gene: selectedGene, geneSet, disease, categories: activeMapCategories })
+      : null),
+    [activeMapCategories, disease, geneSet, layer, selectedGene, view3d],
+  );
 
   const deferredGeneInput = useDeferredValue(geneInput);
   const {
@@ -153,12 +182,17 @@ export default function App() {
     network,
     networkLoading,
     networkError,
+    layerInfo,
+    layerData,
+    layerError,
     error,
   } = useFerroAtlas(selectedGene, {
     templateId,
     categories: activeMapCategories,
     smoothingFwhm: smoothingEnabled ? 6 : 0,
     enableGeneMap: activeMapCategories.length > 0,
+    layerQuery: currentLayerQuery,
+    layerMode,
   });
 
   const selectedTemplate = useMemo(
@@ -176,6 +210,22 @@ export default function App() {
     if (!selectedTemplate) return;
     setSlicePositions((current) => mergeSlicePositions(current, clampSlicePositions(selectedTemplate, current)));
   }, [selectedTemplate]);
+
+  useEffect(() => {
+    const driverGenes = groups.driver?.genes || [];
+    if (driverGenes.length) setGeneSet((current) => current || driverGenes.join(', '));
+  }, [groups]);
+
+  const layerOptions = layerInfo?.layers || [{ id: 'enrichment', label: 'Set enrichment (Region Z)' }];
+  const layerLabel = layerOptions.find((option) => option.id === layer)?.label || layer;
+  // Short heading for the stage; the full layer name goes in the eyebrow above it.
+  const hudSubject = !layerMode || layer === 'expression'
+    ? selectedGene
+    : layer === 'geneset'
+      ? `Gene set (${layerData?.used_genes?.length ?? 0})`
+      : layer === 'iron'
+        ? 'Iron (QSM)'
+        : ((layerInfo?.diseases || []).find((option) => option.id === disease)?.label || disease).replace(/\s*\(.*\)$/, '');
 
   const maxThreshold = useMemo(
     () => Math.max(0.5, geneMap?.value_range?.max ?? summary?.z_score?.max ?? 5),
@@ -245,11 +295,19 @@ export default function App() {
     );
   }, [geneCategories, geneRows, selectedGene]);
 
+  const layerRegions = useMemo(
+    () => (layerMode ? regionsAboveThreshold(layerData?.regions, threshold) : []),
+    [layerData, layerMode, threshold],
+  );
+  const visibleCount = layerMode ? layerRegions.length : visibleRows.length;
+
   useEffect(() => {
     const sliceMeta = selectedTemplate?.slices?.[orientation];
     if (!sliceMeta) return;
 
-    const focusRows = visibleRows.length ? visibleRows : filteredRows;
+    const focusRows = layerMode
+      ? (layerRegions.length ? layerRegions : layerData?.regions || [])
+      : (visibleRows.length ? visibleRows : filteredRows);
     if (!autoCenter || !focusRows.length) {
       setSlicePositions((current) => mergeSlicePositions(current, {
         [orientation]: Math.min(current[orientation] ?? sliceMeta.default ?? 0, sliceMeta.max || 0),
@@ -258,11 +316,11 @@ export default function App() {
     }
 
     const topRow = focusRows[0];
-    const voxel = mniToVoxel(selectedTemplate.inverse_affine, [topRow.x, topRow.y, topRow.z]);
+    const voxel = mniToVoxel(selectedTemplate.inverse_affine, topRow.centroid || [topRow.x, topRow.y, topRow.z]);
     const axisIndex = sliceMeta.axis === 'X' ? 0 : sliceMeta.axis === 'Y' ? 1 : 2;
     const nextSlice = Math.max(0, Math.min(sliceMeta.max || 0, voxel[axisIndex]));
     setSlicePositions((current) => mergeSlicePositions(current, { [orientation]: nextSlice }));
-  }, [autoCenter, filteredRows, orientation, selectedTemplate, visibleRows]);
+  }, [autoCenter, filteredRows, layerData, layerMode, layerRegions, orientation, selectedTemplate, visibleRows]);
 
   useEffect(() => {
     const params = new URLSearchParams({
@@ -273,31 +331,91 @@ export default function App() {
       z: threshold.toFixed(2),
       slice: String(sliceIndex),
     });
+    if (layerMode) params.set('layer', layer);
+    if (showIronOverlay) params.set('iron', '1');
+    if (view3d) params.set('view3d', view3d);
+    if (layer === 'atrophy') params.set('disease', disease);
+    if (layer === 'geneset') params.set('genes', parseGeneSet(geneSet).join(','));
     const timer = setTimeout(() => {
       window.history.replaceState(null, '', `${window.location.pathname}?${params}${window.location.hash}`);
     }, 250);
     return () => clearTimeout(timer);
-  }, [activeView, orientation, selectedGene, sliceIndex, templateId, threshold]);
+  }, [activeView, disease, geneSet, layer, layerMode, orientation, selectedGene, showIronOverlay, sliceIndex, templateId, threshold, view3d]);
 
-  const topScore = visibleRows.length ? Number(visibleRows[0].z_score).toFixed(2) : '0.00';
-  const stageError = error || geneMapError;
+  const topValue = layerMode ? layerRegions[0]?.score : visibleRows[0]?.z_score;
+  const topScore = topValue === undefined ? '0.00' : Number(topValue).toFixed(2);
+  const stageError = error || geneMapError || (layerMode ? layerError : '');
+
+  useEffect(() => {
+    if (!showIronOverlay || !selectedTemplate) {
+      setIronMap(null);
+      return undefined;
+    }
+    const controller = new AbortController();
+    const params = new URLSearchParams({
+      layer: 'iron',
+      template: selectedTemplate.id,
+      smoothing_fwhm: smoothingEnabled ? '6' : '0',
+    });
+    readJson(`${API_BASE}/layer-map?${params}`, controller.signal)
+      .then(setIronMap)
+      .catch((fetchError) => {
+        if (fetchError.name !== 'AbortError') setIronMap(null);
+      });
+    return () => controller.abort();
+  }, [selectedTemplate, showIronOverlay, smoothingEnabled]);
+
+  // Warm overlay = the selected layer; cool overlay = iron (as the selected layer or added on top).
+  const warmMap = ironPrimary ? null : geneMap;
+  const coolMap = ironPrimary ? geneMap : showIronOverlay ? ironMap : null;
+
+  function toggleEnrichmentView() {
+    if (enrichmentOn) {
+      // Keep at least one map: turning enrichment off leaves iron on its own.
+      if (ironOn) {
+        setLayer('iron');
+        setIronOverlay(false);
+      }
+      return;
+    }
+    if (ironPrimary) setIronOverlay(true);
+    setLayer('enrichment');
+  }
+
+  function toggleIronView() {
+    if (!ironPrimary) setIronOverlay((current) => !current);
+  }
+
   const fallbackSliceUrl = useMemo(() => {
     if (!selectedTemplate) return '';
     const params = new URLSearchParams({
       template: selectedTemplate.id,
       orientation,
       index: String(sliceIndex),
-      gene: selectedGene,
       threshold: String(threshold),
       annotations: 'false',
     });
-    if (activeMapCategories.length) {
-      params.set('categories', activeMapCategories.join(','));
+    // The backend paints the cached map slices; enrichment additionally draws gene markers.
+    if (warmMap?.map_id) params.set('map_id', warmMap.map_id);
+    if (coolMap?.map_id) params.set('cool_map_id', coolMap.map_id);
+    if (!layerMode) {
+      params.set('gene', selectedGene);
+      if (activeMapCategories.length) {
+        params.set('categories', activeMapCategories.join(','));
+      }
     }
     return `${API_BASE}/mni/slice?${params.toString()}`;
-  }, [activeMapCategories, orientation, selectedGene, selectedTemplate, sliceIndex, threshold]);
+  }, [activeMapCategories, coolMap, layerMode, orientation, selectedGene, selectedTemplate, sliceIndex, threshold, warmMap]);
 
   function exportCsv() {
+    if (layerMode) {
+      const header = ['label', 'hemisphere', 'value', 'score', 'unit', 'layer'];
+      const lines = layerRegions.map((row) => [
+        row.label, row.hemisphere, row.value, row.score, layerData?.unit, layer,
+      ].map(csvCell).join(','));
+      downloadBlob(new Blob([[header.join(','), ...lines].join('\n')], { type: 'text/csv' }), `${layer}_regions.csv`);
+      return;
+    }
     const header = ['gene', 'region', 'hemisphere', 'category', 'region_z', 'x', 'y', 'z'];
     const lines = visibleRows.map((row) => [
       row.gene || selectedGene, row.atlas_region, row.hemisphere, row.category, row.z_score, row.x, row.y, row.z,
@@ -377,12 +495,16 @@ export default function App() {
 
   const showKnowledge = activeView !== 'brain' || hasMeaningfulSearchResults(searchResults);
   const showAI = aiVisible && dataReady;
+  const curatedEvidence = useMemo(
+    () => (effectiveData.evidence || []).find((entry) => String(entry?.gene || '').toUpperCase() === selectedGene) || null,
+    [effectiveData, selectedGene],
+  );
 
   return (
     <main className="app-shell">
       <TopBar
-        visibleCount={visibleRows.length}
-        totalCount={filteredRows.length}
+        visibleCount={visibleCount}
+        totalCount={layerMode ? layerData?.regions?.length || 0 : filteredRows.length}
         activeView={activeView}
         onViewChange={changeView}
         onSearch={handleSearch}
@@ -404,8 +526,10 @@ export default function App() {
         sliceIndex={sliceIndex}
         onSliceIndexChange={handleSliceIndexChange}
         selectedGene={selectedGene}
-        brainbrowserMode={brainbrowserMode}
-        onBrainbrowserModeChange={setBrainbrowserMode}
+        brainbrowserMode={view3d === 'volume'}
+        onBrainbrowserModeChange={(on) => setView3d(on ? 'volume' : '')}
+        surfaceMode={view3d === 'surface'}
+        onSurfaceModeChange={(on) => setView3d(on ? 'surface' : '')}
         threshold={threshold}
         maxThreshold={maxThreshold}
         onThresholdChange={setThreshold}
@@ -415,21 +539,40 @@ export default function App() {
         onIncludeCombinedChange={setIncludeCombined}
         smoothingEnabled={smoothingEnabled}
         onSmoothingChange={setSmoothingEnabled}
+        layer={layer}
+        layerOptions={layerOptions}
+        onLayerChange={setLayer}
+        disease={disease}
+        diseases={layerInfo?.diseases || []}
+        onDiseaseChange={setDisease}
+        geneSet={geneSet}
+        onGeneSetApply={setGeneSet}
+        enrichmentOn={enrichmentOn}
+        ironOn={ironOn}
+        onToggleEnrichment={toggleEnrichmentView}
+        onToggleIron={toggleIronView}
+        layerData={layerData}
       />
 
       <section className="stage-shell">
         <div className="stage-shell__backdrop" />
 
         <div className="stage-hud">
-          <span className="stage-hud__eyebrow">ABAGEN + FAIR + MNI152</span>
-          <h2>{selectedGene}</h2>
+          <div className="stage-hud__heading">
+            <span className="stage-hud__eyebrow">{layerMode ? layerLabel : 'ABAGEN + FAIR + MNI152'}</span>
+            <h2 className={hudSubject.length > 14 ? 'is-long' : ''}>{hudSubject}</h2>
+          </div>
           <div className="stage-hud__stats">
             <span>{selectedTemplate?.label || 'MNI template'}</span>
             <span>{orientation}</span>
             <span>{smoothingEnabled ? 'Smoothed 6 mm' : 'Raw map'}</span>
-            <span title="Highest region enrichment Z among visible regions">Top Region Z {topScore}</span>
+            {layerMode ? (
+              <span title="Highest layer score (z across regions) among visible regions">Top score {topScore}</span>
+            ) : (
+              <span title="Highest region enrichment Z among visible regions">Top Region Z {topScore}</span>
+            )}
             <div className="export-actions">
-              <button type="button" onClick={exportCsv} disabled={!visibleRows.length}>CSV</button>
+              <button type="button" onClick={exportCsv} disabled={!visibleCount}>CSV</button>
               <button type="button" onClick={exportPng} disabled={!fallbackSliceUrl}>PNG</button>
             </div>
           </div>
@@ -440,12 +583,24 @@ export default function App() {
             <div className="scene-placeholder">Loading FerroMap...</div>
           </div>
         ) : selectedTemplate && (
-          brainbrowserMode ? (
+          view3d === 'surface' ? (
+            <div className="brainbrowser-stage">
+              <Suspense fallback={<div className="scene-placeholder">Loading cortical surface...</div>}>
+                <SurfaceViewer
+                  primaryQuery={primarySurfaceQuery}
+                  showIron={showIronOverlay}
+                  threshold={threshold}
+                  subject={hudSubject}
+                />
+              </Suspense>
+            </div>
+          ) : view3d === 'volume' ? (
             <div className="brainbrowser-stage">
               <Suspense fallback={<div className="scene-placeholder">Loading 3D viewer...</div>}>
               <NiivueViewer
                 template={selectedTemplate}
-                geneMap={geneMap}
+                geneMap={warmMap}
+                coolMap={coolMap}
                 selectedGene={selectedGene}
                 threshold={threshold}
                 activeOrientation={orientation}
@@ -454,7 +609,7 @@ export default function App() {
                 onOrientationChange={setOrientation}
                 loading={metadataLoading || geneLoading || geneMapLoading}
                 error={stageError}
-                hasActiveOverlay={activeMapCategories.length > 0}
+                hasActiveOverlay={layerMode || activeMapCategories.length > 0}
                 fallbackImageUrl={fallbackSliceUrl}
                 fallbackOrientation={orientation}
                 fallbackTemplate={selectedTemplate}
@@ -487,32 +642,45 @@ export default function App() {
               ? stageError
               : geneMapLoading
                 ? `Generating voxel map for ${selectedGene}...`
-                : activeMapCategories.length === 0
+                : !layerMode && activeMapCategories.length === 0
                   ? 'Enable at least one FAIR gene class to render the region enrichment map.'
-                  : `${visibleRows.length} highlighted region${visibleRows.length === 1 ? '' : 's'} above threshold.`}
+                  : `${visibleCount} highlighted region${visibleCount === 1 ? '' : 's'} above threshold.`}
           </div>
 
-          <div className="legend">
-            <span>Low</span>
-            <div className="legend__bar" />
-            <span>High</span>
-          </div>
+          {ironOn && !ironPrimary ? (
+            <div className="legend" title="Each bar runs from low (left) to high (right) score">
+              <strong>{enrichmentOn ? 'Enrichment' : layerLabel}</strong>
+              <div className="legend__bar legend__bar--short" />
+              <strong>Iron</strong>
+              <div className="legend__bar legend__bar--short legend__bar--iron" />
+            </div>
+          ) : (
+            <div className="legend">
+              {ironPrimary && <strong>Iron</strong>}
+              <span>Low</span>
+              <div className={`legend__bar ${ironPrimary ? 'legend__bar--iron' : ''}`} />
+              <span>High</span>
+            </div>
+          )}
 
-          <div className="chip-row chip-row--stage">
-            {selectedGeneCategories.length ? (
-              selectedGeneCategories.map((category) => (
-                <span
-                  key={category}
-                  className="category-chip"
-                  style={{ '--chip-color': GROUP_META[category]?.color || GROUP_META.combined.color }}
-                >
-                  {GROUP_META[category]?.shortLabel || category}
-                </span>
-              ))
-            ) : (
-              <span className="category-chip category-chip--muted">Composite-only</span>
-            )}
-          </div>
+          {/* Gene-class chips only make sense for gene-based maps shown on their own. */}
+          {!ironOn && layer !== 'atrophy' && (
+            <div className="chip-row chip-row--stage">
+              {selectedGeneCategories.length ? (
+                selectedGeneCategories.map((category) => (
+                  <span
+                    key={category}
+                    className="category-chip"
+                    style={{ '--chip-color': GROUP_META[category]?.color || GROUP_META.combined.color }}
+                  >
+                    {GROUP_META[category]?.shortLabel || category}
+                  </span>
+                ))
+              ) : (
+                <span className="category-chip category-chip--muted">Composite-only</span>
+              )}
+            </div>
+          )}
         </div>
       </section>
 
@@ -524,6 +692,7 @@ export default function App() {
         totalRows={filteredRows.length}
         selectedGeneCategories={selectedGeneCategories}
         geneDetails={geneDetails}
+        curatedEvidence={curatedEvidence}
         network={network}
         networkLoading={networkLoading}
         networkError={networkError}
@@ -533,10 +702,15 @@ export default function App() {
         summary={summary}
         geneRows={geneRows}
         knownGenes={allMappedGenes}
+        layer={layer}
+        layerData={layerData}
+        layerRegions={layerRegions}
+        layerSources={layerInfo?.sources || []}
+        correlationQuery={layer === 'geneset' ? `genes=${encodeURIComponent(parseGeneSet(geneSet).join(','))}` : `gene=${encodeURIComponent(selectedGene)}`}
       />
 
       {/* AI Assistant floating panel */}
-      <AIAssistantPanel data={effectiveData} atlasGenes={allMappedGenes} visible={showAI} onClose={() => setAiVisible(false)} />
+      <AIAssistantPanel data={effectiveData} visible={showAI} onClose={() => setAiVisible(false)} />
     </main>
   );
 }

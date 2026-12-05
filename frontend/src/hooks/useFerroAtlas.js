@@ -15,6 +15,9 @@ export function useFerroAtlas(selectedGene, options = {}) {
     categories = [],
     smoothingFwhm = 6,
     enableGeneMap = true,
+    // Query string from lib/layers `layerQuery`; when set, maps/regions come from /layer-map and /layer.
+    layerQuery = null,
+    layerMode = false,
   } = options;
 
   const [summary, setSummary] = useState(null);
@@ -32,12 +35,51 @@ export function useFerroAtlas(selectedGene, options = {}) {
   const [network, setNetwork] = useState(null);
   const [networkLoading, setNetworkLoading] = useState(true);
   const [networkError, setNetworkError] = useState('');
+  const [layerInfo, setLayerInfo] = useState(null);
+  const [layerData, setLayerData] = useState(null);
+  const [layerError, setLayerError] = useState('');
   const [error, setError] = useState('');
 
   const geneRowsCacheRef = useRef(new Map());
   const geneDetailsCacheRef = useRef(new Map());
   const geneMapCacheRef = useRef(new Map());
+  const layerDataCacheRef = useRef(new Map());
   const networkCacheRef = useRef(null);
+
+  useEffect(() => {
+    const controller = new AbortController();
+    // Separate from core metadata so an older backend without /layers still loads the atlas.
+    readJson(`${API_BASE}/layers`, controller.signal)
+      .then(setLayerInfo)
+      .catch((loadError) => {
+        if (loadError.name !== 'AbortError') setLayerInfo(null);
+      });
+    return () => controller.abort();
+  }, []);
+
+  useEffect(() => {
+    setLayerError('');
+    if (!layerQuery) {
+      setLayerData(null);
+      return undefined;
+    }
+    const cached = layerDataCacheRef.current.get(layerQuery);
+    if (cached) {
+      setLayerData(cached);
+      return undefined;
+    }
+    const controller = new AbortController();
+    setLayerData(null);
+    readJson(`${API_BASE}/layer?${layerQuery}`, controller.signal)
+      .then((payload) => {
+        layerDataCacheRef.current.set(layerQuery, payload);
+        setLayerData(payload);
+      })
+      .catch((loadError) => {
+        if (loadError.name !== 'AbortError') setLayerError(loadError.message || 'Layer data could not be loaded.');
+      });
+    return () => controller.abort();
+  }, [layerQuery]);
 
   useEffect(() => {
     let active = true;
@@ -181,15 +223,29 @@ export function useFerroAtlas(selectedGene, options = {}) {
 
   useEffect(() => {
     const cleanGene = String(selectedGene || '').trim().toUpperCase();
-    if (!cleanGene || !enableGeneMap) {
+    const smoothing = String(Number(smoothingFwhm) || 0);
+    let url = '';
+    if (layerMode) {
+      if (layerQuery) {
+        url = `${API_BASE}/layer-map?${layerQuery}&${new URLSearchParams({ template: templateId, smoothing_fwhm: smoothing })}`;
+      }
+    } else if (cleanGene && enableGeneMap) {
+      const params = new URLSearchParams({ template: templateId, smoothing_fwhm: smoothing });
+      const cleanCategories = [...categories].filter(Boolean).sort();
+      if (cleanCategories.length) {
+        params.set('categories', cleanCategories.join(','));
+      }
+      url = `${API_BASE}/gene-map/${encodeURIComponent(cleanGene)}?${params.toString()}`;
+    }
+
+    if (!url) {
       setGeneMap(null);
       setGeneMapLoading(false);
       setGeneMapError('');
       return undefined;
     }
 
-    const cleanCategories = [...categories].filter(Boolean).sort();
-    const cacheKey = [cleanGene, templateId, cleanCategories.join(','), String(Number(smoothingFwhm) || 0)].join('|');
+    const cacheKey = url;
     const cachedMap = geneMapCacheRef.current.get(cacheKey);
     if (cachedMap) {
       setGeneMap(cachedMap);
@@ -206,18 +262,7 @@ export function useFerroAtlas(selectedGene, options = {}) {
       setGeneMapError('');
 
       try {
-        const params = new URLSearchParams({
-          template: templateId,
-          smoothing_fwhm: String(Number(smoothingFwhm) || 0),
-        });
-        if (cleanCategories.length) {
-          params.set('categories', cleanCategories.join(','));
-        }
-
-        const payload = await readJson(
-          `${API_BASE}/gene-map/${encodeURIComponent(cleanGene)}?${params.toString()}`,
-          controller.signal,
-        );
+        const payload = await readJson(url, controller.signal);
         if (!active) return;
 
         setGeneMap(payload);
@@ -240,7 +285,7 @@ export function useFerroAtlas(selectedGene, options = {}) {
       active = false;
       controller.abort();
     };
-  }, [categories, enableGeneMap, selectedGene, smoothingFwhm, templateId]);
+  }, [categories, enableGeneMap, layerMode, layerQuery, selectedGene, smoothingFwhm, templateId]);
 
   return {
     summary,
@@ -258,6 +303,9 @@ export function useFerroAtlas(selectedGene, options = {}) {
     network,
     networkLoading,
     networkError,
+    layerInfo,
+    layerData,
+    layerError,
     error,
   };
 }

@@ -23,6 +23,47 @@ const GROUP_ICONS = {
   marker: Activity,
 };
 
+const fmt = (value, digits = 2) => Number(value).toFixed(digits);
+
+// Iron, ENIGMA atrophy and the current gene's AHBA expression for one DK region (`/region` profile).
+function RegionProfile({ profile, gene }) {
+  if (!profile) return null;
+  const { iron, atrophy = [], expression } = profile;
+  return (
+    <div className="region-profile">
+      <div className="inline-metadata">
+        <span>Iron (QSM)</span>
+        <strong>{iron ? `${fmt(iron.value, 3)}${iron.unit ? ` ${iron.unit}` : ''} · z ${fmt(iron.score)}` : 'No data'}</strong>
+      </div>
+      <div className="inline-metadata">
+        <span>{gene} expression</span>
+        <strong>{expression ? `${fmt(expression.value, 3)} · z ${fmt(expression.score)}` : 'No data'}</strong>
+      </div>
+      {expression?.low_stability && (
+        <p className="empty-note">Low AHBA differential stability (r ≤ 0.2); regional pattern may not replicate across donors.</p>
+      )}
+      {atrophy.length > 0 ? (
+        <table className="compare-table">
+          <thead>
+            <tr><th>Atrophy</th><th>d</th><th title="z of −d; higher = more atrophy">score</th></tr>
+          </thead>
+          <tbody>
+            {atrophy.map((row) => (
+              <tr key={row.disease}>
+                <td>{row.label.replace(/\s*\(.*\)$/, '')}</td>
+                <td>{fmt(row.d)}</td>
+                <td>{fmt(row.score)}</td>
+              </tr>
+            ))}
+          </tbody>
+        </table>
+      ) : (
+        <p className="empty-note">No ENIGMA atrophy data for this region.</p>
+      )}
+    </div>
+  );
+}
+
 export default function RightSidebar({
   groups,
   activeCategories,
@@ -31,6 +72,7 @@ export default function RightSidebar({
   totalRows,
   selectedGeneCategories,
   geneDetails,
+  curatedEvidence = null,
   network,
   networkLoading,
   networkError,
@@ -40,8 +82,15 @@ export default function RightSidebar({
   summary,
   geneRows = [],
   knownGenes = [],
+  layer = 'enrichment',
+  layerData,
+  layerRegions = [],
+  layerSources = [],
+  correlationQuery = '',
 }) {
+  const layerMode = layer !== 'enrichment';
   const topRegions = activeRows.slice(0, 6);
+  const [correlations, setCorrelations] = useState(null);
   const selectedNode = network?.nodes?.find((node) => node.data.id === selectedGene)?.data || null;
   const [focusRegion, setFocusRegion] = useState(null);
   const [regionDetail, setRegionDetail] = useState(null);
@@ -55,13 +104,14 @@ export default function RightSidebar({
     const controller = new AbortController();
     const params = new URLSearchParams({ name: focusRegion.atlas_region });
     if (focusRegion.hemisphere) params.set('hemisphere', focusRegion.hemisphere);
+    if (selectedGene) params.set('gene', selectedGene);
     readJson(`${API_BASE}/region?${params}`, controller.signal)
       .then(setRegionDetail)
       .catch((err) => {
         if (err.name !== 'AbortError') setRegionDetail({ error: true });
       });
     return () => controller.abort();
-  }, [focusRegion]);
+  }, [focusRegion, selectedGene]);
 
   useEffect(() => {
     setCompareRows([]);
@@ -72,6 +122,18 @@ export default function RightSidebar({
       .catch(() => {});
     return () => controller.abort();
   }, [compareGene]);
+
+  useEffect(() => {
+    setCorrelations(null);
+    if (!correlationQuery) return undefined;
+    const controller = new AbortController();
+    readJson(`${API_BASE}/correlations?${correlationQuery}`, controller.signal)
+      .then(setCorrelations)
+      .catch((err) => {
+        if (err.name !== 'AbortError') setCorrelations({ error: true });
+      });
+    return () => controller.abort();
+  }, [correlationQuery]);
 
   const compareTable = useMemo(() => {
     if (!compareGene) return [];
@@ -200,18 +262,79 @@ export default function RightSidebar({
           <span>Network degree</span>
           <strong>{selectedNode?.degree || 0}</strong>
         </div>
+
+        {geneDetails?.evidence && <p className="gene-evidence">{geneDetails.evidence}</p>}
+        {geneDetails?.confidence?.length > 0 && (
+          <div className="inline-metadata">
+            <span>Confidence</span>
+            <strong>{geneDetails.confidence.join(', ')}</strong>
+          </div>
+        )}
+        {geneDetails?.pmids?.length > 0 && (
+          <div className="link-list">
+            {geneDetails.pmids.map((pmid) => (
+              <a key={pmid} href={`https://pubmed.ncbi.nlm.nih.gov/${pmid}/`} target="_blank" rel="noreferrer">PMID {pmid}</a>
+            ))}
+          </div>
+        )}
+        {curatedEvidence?.top_papers?.length > 0 ? (
+          <>
+            <div className="inline-metadata">
+              <span>Curated evidence</span>
+              <strong>{String(curatedEvidence.evidence_strength || '').replace(/_/g, ' ')}</strong>
+            </div>
+            <div className="link-list">
+              {curatedEvidence.top_papers.filter((paper) => paper.doi).map((paper) => (
+                <a key={paper.doi} href={`https://doi.org/${paper.doi}`} target="_blank" rel="noreferrer">
+                  {paper.doi}{paper.journal ? ` · ${paper.journal}` : ''}
+                </a>
+              ))}
+            </div>
+          </>
+        ) : (
+          <p className="empty-note">No curated literature links.</p>
+        )}
       </section>
 
       <section className="panel">
         <div className="panel__heading panel__heading--compact">
           <div>
             <h2>Highlighted Regions</h2>
-            <p>Hits sorted by Region Z. Select a region to list its genes.</p>
+            <p>
+              {layerMode
+                ? `Regions sorted by ${layerData?.title || 'layer'} score (z). Select a region to list its genes.`
+                : 'Hits sorted by Region Z. Select a region to list its genes.'}
+            </p>
           </div>
         </div>
 
         <div className="region-list">
-          {topRegions.length ? (
+          {layerMode ? (
+            layerRegions.length ? (
+              layerRegions.slice(0, 12).map((row) => {
+                const region = { atlas_region: row.label, hemisphere: row.hemisphere };
+                const active = focusRegion && regionKey(focusRegion) === regionKey(region);
+                return (
+                  <button
+                    type="button"
+                    className={`region-row region-row--button ${active ? 'is-active' : ''}`}
+                    key={regionKey(region)}
+                    aria-pressed={Boolean(active)}
+                    onClick={() => setFocusRegion(active ? null : region)}
+                  >
+                    <span className="region-row__swatch" style={{ background: GROUP_META.combined.color }} />
+                    <span className="region-row__copy">
+                      <strong>{formatRegionName(row.label)}{row.hemisphere ? ` (${row.hemisphere})` : ''}</strong>
+                      <span>{Number(row.value).toFixed(3)}{layerData?.unit ? ` ${layerData.unit}` : ''}</span>
+                    </span>
+                    <b title="Layer score (z across regions)">{Number(row.score).toFixed(2)}</b>
+                  </button>
+                );
+              })
+            ) : (
+              <p className="empty-note">{layerData ? 'No regions meet the current threshold.' : 'Loading layer regions...'}</p>
+            )
+          ) : topRegions.length ? (
             topRegions.map((row, index) => {
               const active = focusRegion && regionKey(focusRegion) === regionKey(row);
               return (
@@ -250,18 +373,55 @@ export default function RightSidebar({
             ) : regionDetail.error ? (
               <p className="empty-note">Region details unavailable.</p>
             ) : (
-              <ol className="region-detail__genes">
-                {regionDetail.genes.slice(0, 15).map((entry) => (
-                  <li key={`${entry.gene}-${entry.category}`}>
-                    <button type="button" onClick={() => onGeneSelect(entry.gene)}>{entry.gene}</button>
-                    <span>{GROUP_META[entry.category]?.shortLabel || entry.category}</span>
-                    <b title="Region enrichment Z">{Number(entry.z_score).toFixed(2)}</b>
-                  </li>
-                ))}
-              </ol>
+              <>
+                <RegionProfile profile={regionDetail.profile} gene={selectedGene} />
+                <ol className="region-detail__genes">
+                  {regionDetail.genes.slice(0, 15).map((entry) => (
+                    <li key={`${entry.gene}-${entry.category}`}>
+                      <button type="button" onClick={() => onGeneSelect(entry.gene)}>{entry.gene}</button>
+                      <span>{GROUP_META[entry.category]?.shortLabel || entry.category}</span>
+                      <b title="Region enrichment Z">{Number(entry.z_score).toFixed(2)}</b>
+                    </li>
+                  ))}
+                </ol>
+              </>
             )}
           </div>
         )}
+      </section>
+
+      <section className="panel">
+        <div className="panel__heading panel__heading--compact">
+          <div>
+            <h2>Spatial correlations</h2>
+            <p>
+              {correlations?.x?.label || (layer === 'geneset' ? 'Gene-set score' : `${selectedGene} expression`)} against iron and disease atrophy.
+            </p>
+          </div>
+        </div>
+
+        {!correlations ? (
+          <p className="empty-note">Loading correlations...</p>
+        ) : correlations.error ? (
+          <p className="empty-note">Correlations unavailable for this selection.</p>
+        ) : (
+          <table className="compare-table">
+            <thead>
+              <tr><th>Target</th><th>r</th><th>n</th><th>p (naive)</th></tr>
+            </thead>
+            <tbody>
+              {correlations.results.map((row) => (
+                <tr key={row.target}>
+                  <td>{row.label}</td>
+                  <td>{Number(row.r).toFixed(2)}</td>
+                  <td>{row.n}</td>
+                  <td>{Number(row.p_naive) < 0.001 ? Number(row.p_naive).toExponential(1) : Number(row.p_naive).toFixed(3)}</td>
+                </tr>
+              ))}
+            </tbody>
+          </table>
+        )}
+        <p className="empty-note">Spearman across DK regions; p-values ignore spatial autocorrelation (no spin test).</p>
       </section>
 
       <section className="panel">
@@ -324,6 +484,20 @@ export default function RightSidebar({
                 <li key={source.file}>{source.file} <code>{source.sha256}</code> ({source.rows} rows)</li>
               ))}
             </ul>
+          )}
+          {layerSources.length > 0 && (
+            <>
+              <p>Research layers are z-scored across Desikan-Killiany regions (atrophy uses −d, so higher = more atrophy).</p>
+              <ul>
+                {layerSources.map((source) => (
+                  <li key={source.id}>
+                    {source.url ? <a href={source.url} target="_blank" rel="noreferrer">{source.title}</a> : source.title}
+                    {source.citation ? ` — ${source.citation}` : ''}
+                    {source.license ? ` (${source.license})` : ''}
+                  </li>
+                ))}
+              </ul>
+            </>
           )}
         </details>
       </section>

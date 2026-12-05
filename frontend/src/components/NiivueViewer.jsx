@@ -30,18 +30,22 @@ function sameSlicePositions(left, right) {
   return ORIENTATION_KEYS.every((orientation) => Number(left[orientation] ?? 0) === Number(right[orientation] ?? 0));
 }
 
-function applyThreshold(nv, threshold, rangeMax) {
-  const overlay = nv?.volumes?.[1];
-  if (!overlay) return;
+// Overlays sit at volumes[1..]; rangeMaxes is aligned with that order.
+function applyThreshold(nv, threshold, rangeMaxes) {
+  const overlays = nv?.volumes?.slice(1) || [];
+  if (!overlays.length) return;
   const calMin = Math.max(0, Number(threshold) || 0);
-  overlay.cal_min = calMin;
-  overlay.cal_max = Math.max(calMin + 0.05, Number(rangeMax) || calMin + 1);
+  overlays.forEach((overlay, index) => {
+    overlay.cal_min = calMin;
+    overlay.cal_max = Math.max(calMin + 0.05, Number(rangeMaxes[index]) || calMin + 1);
+  });
   nv.updateGLVolume();
 }
 
 export default function NiivueViewer({
   template,
   geneMap,
+  coolMap,
   selectedGene,
   threshold,
   activeOrientation,
@@ -70,7 +74,7 @@ export default function NiivueViewer({
     template,
     threshold,
     slicePositions,
-    rangeMax: geneMap?.value_range?.max,
+    rangeMaxes: [],
     onSlicePositionsChange,
     onOrientationChange,
   };
@@ -124,6 +128,13 @@ export default function NiivueViewer({
 
   const templateUrl = template?.file_url ? `${API_BASE}${template.file_url}` : '';
   const overlayUrl = hasActiveOverlay && geneMap?.nifti_url ? `${API_BASE}${geneMap.nifti_url}` : '';
+  const coolUrl = coolMap?.nifti_url ? `${API_BASE}${coolMap.nifti_url}` : '';
+  const rangeMaxes = [
+    ...(overlayUrl ? [geneMap?.value_range?.max] : []),
+    ...(coolUrl ? [coolMap?.value_range?.max] : []),
+  ];
+  latestRef.current.rangeMaxes = rangeMaxes;
+  const rangeKey = rangeMaxes.join(',');
 
   useEffect(() => {
     const nv = nvRef.current;
@@ -134,9 +145,12 @@ export default function NiivueViewer({
     if (overlayUrl) {
       volumes.push({ url: overlayUrl, colormap: 'warm', opacity: 0.75 });
     }
+    if (coolUrl) {
+      volumes.push({ url: coolUrl, colormap: 'electric_blue', opacity: 0.7 });
+    }
     setVolumesLoaded(false);
     setViewerError('');
-    setViewerStatus(overlayUrl ? `Rendering ${selectedGene} as a continuous brain map...` : 'Loading MNI template...');
+    setViewerStatus(overlayUrl || coolUrl ? `Rendering ${selectedGene} as a continuous brain map...` : 'Loading MNI template...');
 
     // Serialize loads: concurrent loadVolumes calls on one instance can interleave their volume lists.
     loadChainRef.current = loadChainRef.current.then(async () => {
@@ -145,7 +159,7 @@ export default function NiivueViewer({
         await nv.loadVolumes(volumes);
         if (token !== loadTokenRef.current) return;
         const latest = latestRef.current;
-        applyThreshold(nv, latest.threshold, latest.rangeMax);
+        applyThreshold(nv, latest.threshold, latest.rangeMaxes);
         if (latest.template && latest.slicePositions) {
           nv.scene.crosshairPos = nv.mm2frac(slicePositionsToMm(latest.template, latest.slicePositions), 0, true);
           nv.drawScene();
@@ -157,12 +171,12 @@ export default function NiivueViewer({
         setViewerError(loadError?.message || 'Volumes could not be loaded.');
       }
     });
-  }, [viewerReady, templateUrl, overlayUrl, selectedGene]);
+  }, [viewerReady, templateUrl, overlayUrl, coolUrl, selectedGene]);
 
   useEffect(() => {
     if (!volumesLoaded) return;
-    applyThreshold(nvRef.current, threshold, geneMap?.value_range?.max);
-  }, [volumesLoaded, threshold, geneMap?.value_range?.max]);
+    applyThreshold(nvRef.current, threshold, latestRef.current.rangeMaxes);
+  }, [volumesLoaded, threshold, rangeKey]);
 
   useEffect(() => {
     const nv = nvRef.current;
@@ -189,7 +203,7 @@ export default function NiivueViewer({
     || viewerError
     || (loading
       ? `Generating voxel map for ${selectedGene}...`
-      : !hasActiveOverlay
+      : !hasActiveOverlay && !coolUrl
         ? 'Enable at least one FAIR gene group to project a voxel-level map.'
         : viewerStatus);
   const showFallbackSlice = Boolean(fallbackImageUrl && fallbackTemplate && (loading || !volumesLoaded || viewerError));

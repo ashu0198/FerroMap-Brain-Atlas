@@ -103,11 +103,20 @@ export function generateAIAnswer(data, rawQuery) {
   if (results.gene) {
     const g = results.gene;
     parts.push(`**${g.gene}** (${g.category})`);
-    parts.push(g.function_description);
+    if (g.function_description) parts.push(g.function_description);
     if (g.ferroptosis_role) parts.push(`**Ferroptosis role:** ${g.ferroptosis_role}`);
     if (g.neurodegeneration_link) parts.push(`**Neurodegeneration link:** ${g.neurodegeneration_link}`);
     if (g.pathways?.length) parts.push(`**Pathways:** ${g.pathways.join(', ')}`);
     if (g.interaction_partners?.length) parts.push(`**Interaction partners:** ${g.interaction_partners.join(', ')}`);
+    if (g.evidence) parts.push(`**Evidence:** ${g.evidence}`);
+    if (g.confidence) parts.push(`**Confidence:** ${g.confidence}`);
+    if (g.pmids?.length) parts.push(`**PubMed:** ${g.pmids.map((pmid) => `[PMID ${pmid}](${pubmedUrl(pmid)})`).join(', ')}`);
+    if (g.top_regions?.length) {
+      parts.push('**Top atlas regions** (Region Z = region-level enrichment, not per-gene expression):');
+      g.top_regions.forEach((row) => {
+        parts.push(`- ${formatRegionName(row.label)}${row.hemisphere ? ` (${row.hemisphere})` : ''}, ${row.category}: Region Z ${Number(row.region_z).toFixed(2)}`);
+      });
+    }
   }
 
   if (results.region) {
@@ -134,6 +143,9 @@ export function generateAIAnswer(data, rawQuery) {
   if (results.evidence) {
     const e = results.evidence;
     parts.push(`**Evidence level:** ${e.evidence_strength} — ~${e.paper_count_estimate} papers, tier ${e.journal_tier}`);
+    e.top_papers?.forEach((paper) => {
+      if (paper.doi) parts.push(`- [${paper.doi}](${doiUrl(paper.doi)})${paper.journal ? ` (${paper.journal})` : ''}`);
+    });
   }
 
   if (results.pathwayEntry) {
@@ -176,19 +188,5 @@ export function hasMeaningfulSearchResults(results) {
   );
 }
 
-/**
- * Answer from the atlas `/gene/details` payload when the local knowledge base has no match.
- */
-export function formatAtlasAnswer(details) {
-  const parts = [`**${details.gene}** (atlas gene${details.ferr_categories?.length ? `, ${details.ferr_categories.join(', ')}` : ''})`];
-  if (details.pathways?.length) parts.push(`**Pathways:** ${details.pathways.join(', ')}`);
-  if (details.evidence) parts.push(`**Evidence:** ${details.evidence.slice(0, 400)}${details.evidence.length > 400 ? '...' : ''}`);
-  if (details.pmids?.length) parts.push(`**PMIDs:** ${details.pmids.join(', ')}`);
-  if (details.top_regions?.length) {
-    parts.push('**Top regions** (Region Z = region-level enrichment, not per-gene expression):');
-    details.top_regions.slice(0, 5).forEach((row) => {
-      parts.push(`- ${formatRegionName(row.atlas_region)}${row.hemisphere ? ` (${row.hemisphere})` : ''}, ${row.category}: Region Z ${Number(row.z_score).toFixed(2)}`);
-    });
-  }
-  return parts.join('\n\n');
-}
+export const pubmedUrl = (pmid) => `https://pubmed.ncbi.nlm.nih.gov/${pmid}/`;
+export const doiUrl = (doi) => `https://doi.org/${doi}`;

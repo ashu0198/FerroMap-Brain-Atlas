@@ -347,6 +347,25 @@ select:focus {
   border-color: rgba(75, 150, 236, 0.2);
 }
 
+.segment-control--two {
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+}
+
+/* Toggle colours match their overlays: enrichment is warm, iron is cool. */
+.segment-control--two button.is-active {
+  background: linear-gradient(135deg, #ff9a3c 0%, #f05a28 100%);
+  border-color: rgba(240, 90, 40, 0.3);
+}
+
+.segment-control--two button.segment-control__iron.is-active {
+  background: linear-gradient(135deg, #3ad0f0 0%, #1e6eff 100%);
+  border-color: rgba(30, 110, 255, 0.3);
+}
+
+.segment-control button:disabled {
+  cursor: default;
+}
+
 .field span {
   color: var(--ink);
   font-size: 0.84rem;
@@ -452,6 +471,15 @@ select:focus {
   width: 100%;
   height: 100%;
   cursor: crosshair;
+}
+
+/* The surface view has no plane badges, so the canvas can use the top strip. */
+.volume-viewer--surface .volume-viewer__canvas {
+  top: 16px;
+}
+
+.volume-viewer--surface .volume-viewer__canvas canvas {
+  cursor: grab;
 }
 
 .volume-viewer__plane {
@@ -637,6 +665,10 @@ select:focus {
   text-transform: uppercase;
 }
 
+.stage-hud h2.is-long {
+  font-size: clamp(1.3rem, 2vw, 1.7rem);
+}
+
 .stage-hud__stats {
   display: flex;
   flex-wrap: wrap;
@@ -682,7 +714,20 @@ select:focus {
   width: 110px;
   height: 10px;
   border-radius: 999px;
-  background: linear-gradient(90deg, rgba(108, 203, 182, 0.5), rgba(242, 200, 121, 0.75), rgba(255, 155, 132, 0.95));
+  background: linear-gradient(90deg, #ff2800, #ffcc33);
+}
+
+.legend__bar--iron {
+  background: linear-gradient(90deg, #146eff, #3cfaff);
+}
+
+.legend__bar--short {
+  width: 64px;
+}
+
+.legend strong {
+  color: var(--ink);
+  font-size: 0.76rem;
 }
 
 .chip-row {
@@ -976,6 +1021,30 @@ button.region-row.is-active .region-row__copy strong {
 .compare-table th:first-child,
 .compare-table td:first-child {
   text-align: left;
+}
+
+.region-profile {
+  display: grid;
+  gap: 6px;
+  margin-bottom: 10px;
+}
+
+.gene-evidence {
+  margin: 8px 0 0;
+  color: var(--ink);
+  font-size: 0.78rem;
+}
+
+.link-list {
+  display: grid;
+  gap: 4px;
+  margin-top: 8px;
+  font-size: 0.76rem;
+}
+
+.link-list a {
+  color: var(--accent-strong);
+  overflow-wrap: anywhere;
 }
 
 .about-values {
@@ -1970,4 +2039,15 @@ button.region-row.is-active .region-row__copy strong {
 .ai-panel__input button:disabled {
   opacity: 0.4;
   cursor: default;
+}
+
+.field textarea {
+  width: 100%;
+  padding: 8px 12px;
+  font: inherit;
+  color: var(--ink);
+  background: var(--panel-strong);
+  border: 1px solid rgba(125, 149, 170, 0.26);
+  border-radius: 8px;
+  resize: vertical;
 }

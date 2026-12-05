@@ -11,6 +11,8 @@ import {
   ChevronRight,
   X,
 } from 'lucide-react';
+import { formatRegionName } from '../lib/brain';
+import { doiUrl, pubmedUrl } from '../lib/knowledge';
 
 function GeneDetailView({ gene, evidence, pathwayEntry, diseaseEntries, networkEdges }) {
   return (
@@ -23,20 +25,26 @@ function GeneDetailView({ gene, evidence, pathwayEntry, diseaseEntries, networkE
         <span className="knowledge-detail__id">{gene.id}</span>
       </div>
 
-      <div className="knowledge-section">
-        <h4><FlaskConical size={14} /> Function</h4>
-        <p>{gene.function_description}</p>
-      </div>
+      {gene.function_description && (
+        <div className="knowledge-section">
+          <h4><FlaskConical size={14} /> Function</h4>
+          <p>{gene.function_description}</p>
+        </div>
+      )}
 
-      <div className="knowledge-section">
-        <h4><Dna size={14} /> Molecular Mechanism</h4>
-        <p>{gene.molecular_mechanism}</p>
-      </div>
+      {gene.molecular_mechanism && (
+        <div className="knowledge-section">
+          <h4><Dna size={14} /> Molecular Mechanism</h4>
+          <p>{gene.molecular_mechanism}</p>
+        </div>
+      )}
 
-      <div className="knowledge-section">
-        <h4><AlertTriangle size={14} /> Ferroptosis Role</h4>
-        <p>{gene.ferroptosis_role}</p>
-      </div>
+      {gene.ferroptosis_role && (
+        <div className="knowledge-section">
+          <h4><AlertTriangle size={14} /> Ferroptosis Role</h4>
+          <p>{gene.ferroptosis_role}</p>
+        </div>
+      )}
 
       {gene.pathways?.length > 0 && (
         <div className="knowledge-section">
@@ -56,15 +64,50 @@ function GeneDetailView({ gene, evidence, pathwayEntry, diseaseEntries, networkE
         </div>
       )}
 
-      <div className="knowledge-section">
-        <h4><Brain size={14} /> Neurodegeneration Link</h4>
-        <p>{gene.neurodegeneration_link}</p>
-      </div>
+      {gene.neurodegeneration_link && (
+        <div className="knowledge-section">
+          <h4><Brain size={14} /> Neurodegeneration Link</h4>
+          <p>{gene.neurodegeneration_link}</p>
+        </div>
+      )}
 
-      <div className="knowledge-section">
-        <h4><Brain size={14} /> Brain Relevance</h4>
-        <p>{gene.brain_relevance}</p>
-      </div>
+      {gene.brain_relevance && (
+        <div className="knowledge-section">
+          <h4><Brain size={14} /> Brain Relevance</h4>
+          <p>{gene.brain_relevance}</p>
+        </div>
+      )}
+
+      {(gene.evidence || gene.confidence || gene.pmids?.length > 0) && (
+        <div className="knowledge-section">
+          <h4><BookOpen size={14} /> Catalog Evidence</h4>
+          {gene.evidence && <p>{gene.evidence}</p>}
+          {gene.confidence && <p className="knowledge-muted">Confidence: {gene.confidence}</p>}
+          {gene.pmids?.length > 0 && (
+            <div className="knowledge-tags">
+              {gene.pmids.map((pmid) => (
+                <a key={pmid} className="knowledge-tag" href={pubmedUrl(pmid)} target="_blank" rel="noreferrer">PMID {pmid}</a>
+              ))}
+            </div>
+          )}
+        </div>
+      )}
+
+      {gene.top_regions?.length > 0 && (
+        <div className="knowledge-section">
+          <h4><Brain size={14} /> Top Atlas Regions</h4>
+          <p className="knowledge-muted">Region Z = region-level enrichment, not per-gene expression.</p>
+          <div className="knowledge-edges">
+            {gene.top_regions.map((row, i) => (
+              <div key={i} className="knowledge-edge">
+                <span>{formatRegionName(row.label)}{row.hemisphere ? ` (${row.hemisphere})` : ''}</span>
+                <span className="knowledge-edge__type">{row.category}</span>
+                <span>Region Z {Number(row.region_z).toFixed(2)}</span>
+              </div>
+            ))}
+          </div>
+        </div>
+      )}
 
       {evidence && (
         <div className="knowledge-section">
@@ -87,6 +130,15 @@ function GeneDetailView({ gene, evidence, pathwayEntry, diseaseEntries, networkE
               <strong>{evidence.ferroptosis_specific_papers}</strong>
             </div>
           </div>
+          {evidence.top_papers?.some((paper) => paper.doi) && (
+            <div className="knowledge-tags">
+              {evidence.top_papers.filter((paper) => paper.doi).map((paper) => (
+                <a key={paper.doi} className="knowledge-tag" href={doiUrl(paper.doi)} target="_blank" rel="noreferrer">
+                  {paper.doi}{paper.journal ? ` (${paper.journal})` : ''}
+                </a>
+              ))}
+            </div>
+          )}
         </div>
       )}
 

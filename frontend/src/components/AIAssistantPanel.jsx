@@ -1,8 +1,6 @@
 import { useEffect, useRef, useState } from 'react';
 import { Bot, Search, Send, X } from 'lucide-react';
-import { API_BASE } from '../constants';
-import { readJson } from '../hooks/useFerroAtlas';
-import { formatAtlasAnswer, generateAIAnswer, hasMeaningfulSearchResults, searchFerroMap } from '../lib/knowledge';
+import { generateAIAnswer } from '../lib/knowledge';
 
 const SUGGESTIONS = ['GPX4', 'SLC7A11', 'Hippocampus', 'Parkinson'];
 const GREETING = {
@@ -10,11 +8,14 @@ const GREETING = {
   text: 'Ask about a ferroptosis gene, a brain region, or a disease. Answers come from the local FerroMap knowledge base.',
 };
 
-// generateAIAnswer emits paragraphs separated by blank lines, with **bold** spans and "- " bullets.
+// generateAIAnswer emits paragraphs separated by blank lines, with **bold** spans, [text](https://…) links and "- " bullets.
+// Only http(s) URLs match the link pattern, so no javascript: or other schemes can become hrefs.
 function renderInline(text) {
-  return text.split(/(\*\*[^*]+\*\*)/g).map((part, index) => (
-    part.startsWith('**') && part.endsWith('**') ? <strong key={index}>{part.slice(2, -2)}</strong> : part
-  ));
+  return text.split(/(\*\*[^*]+\*\*|\[[^\]]+\]\(https?:\/\/[^\s)]+\))/g).map((part, index) => {
+    if (part.startsWith('**') && part.endsWith('**')) return <strong key={index}>{part.slice(2, -2)}</strong>;
+    const link = part.match(/^\[([^\]]+)\]\((https?:\/\/[^\s)]+)\)$/);
+    return link ? <a key={index} href={link[2]} target="_blank" rel="noreferrer">{link[1]}</a> : part;
+  });
 }
 
 function MessageBody({ text }) {
@@ -23,9 +24,8 @@ function MessageBody({ text }) {
   ));
 }
 
-export default function AIAssistantPanel({ data, atlasGenes = [], visible, onClose }) {
+export default function AIAssistantPanel({ data, visible, onClose }) {
   const [input, setInput] = useState('');
-  const [pending, setPending] = useState(false);
   const [messages, setMessages] = useState([GREETING]);
   const inputRef = useRef(null);
   const messagesRef = useRef(null);
@@ -39,25 +39,11 @@ export default function AIAssistantPanel({ data, atlasGenes = [], visible, onClo
     if (list) list.scrollTop = list.scrollHeight;
   }, [messages]);
 
-  async function ask(rawQuery) {
+  function ask(rawQuery) {
     const query = rawQuery.trim();
-    if (!query || pending) return;
-    setMessages((current) => [...current, { role: 'user', text: query }]);
+    if (!query) return;
     setInput('');
-
-    let text = generateAIAnswer(data, query);
-    const gene = query.toUpperCase();
-    if (!hasMeaningfulSearchResults(searchFerroMap(data, query)) && atlasGenes.includes(gene)) {
-      setPending(true);
-      try {
-        text = formatAtlasAnswer(await readJson(`${API_BASE}/gene/details?name=${encodeURIComponent(gene)}`));
-      } catch {
-        text = `Could not load atlas details for ${gene}.`;
-      } finally {
-        setPending(false);
-      }
-    }
-    setMessages((current) => [...current, { role: 'assistant', text }]);
+    setMessages((current) => [...current, { role: 'user', text: query }, { role: 'assistant', text: generateAIAnswer(data, query) }]);
   }
 
   function handleSubmit(event) {
@@ -92,7 +78,7 @@ export default function AIAssistantPanel({ data, atlasGenes = [], visible, onClo
           placeholder="Search genes, regions, diseases..."
           aria-label="Search the FerroMap knowledge base"
         />
-        <button type="submit" disabled={pending || !input.trim()} aria-label="Search">
+        <button type="submit" disabled={!input.trim()} aria-label="Search">
           <Send size={16} />
         </button>
       </form>
@@ -114,7 +100,6 @@ export default function AIAssistantPanel({ data, atlasGenes = [], visible, onClo
             </div>
           </div>
         ))}
-        {pending && <div className="ai-msg ai-msg--assistant"><div className="ai-msg__body"><p>Looking up the atlas...</p></div></div>}
       </div>
     </div>
   );

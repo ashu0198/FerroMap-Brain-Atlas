@@ -7,6 +7,7 @@ const DATA_FILES = {
   network: 'gene_network.json',
   pathways: 'gene_pathways.json',
   vulnerability: 'region_vulnerability.json',
+  atlasGenes: 'atlas_gene_knowledge.json',
 };
 
 export async function loadFerroData() {
@@ -25,5 +26,13 @@ export async function loadFerroData() {
     }),
   );
 
-  return Object.fromEntries(entries);
+  const { atlasGenes, ...data } = Object.fromEntries(entries);
+  return { ...data, genes: mergeGenes(data.genes, atlasGenes) };
+}
+
+// Generated catalog/atlas entries cover every gene; curated fields win on shared symbols.
+export function mergeGenes(curated, generated) {
+  const bySymbol = new Map(generated.map((entry) => [entry.gene, entry]));
+  curated.forEach((entry) => bySymbol.set(entry.gene, { ...bySymbol.get(entry.gene), ...entry }));
+  return [...bySymbol.values()];
 }
