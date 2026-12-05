@@ -1,25 +1,41 @@
+from contextlib import asynccontextmanager
 from pathlib import Path
 from io import BytesIO
 import json
 import math
 import hashlib
+import os
+import re
+import threading
 from itertools import combinations
 
 from fastapi import FastAPI, HTTPException, Query, Response
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import FileResponse
+from fastapi.staticfiles import StaticFiles
 import pandas as pd
 import numpy as np
 import nibabel as nib
-from nilearn.image import smooth_img
+from nilearn.image import resample_to_img, smooth_img
 from PIL import Image, ImageDraw
 
-app = FastAPI(title="FerroMap-API")
+@asynccontextmanager
+async def lifespan(_app):
+    # Warm the lazy caches so the first user request doesn't pay the CSV/atlas load.
+    get_data()
+    get_catalog()
+    get_gene_groups()
+    yield
 
-# Enable CORS for React Frontend
+app = FastAPI(title="FerroMap-API", lifespan=lifespan)
+
 app.add_middleware(
     CORSMiddleware,
-    allow_origins=["*"],
+    allow_origins=[
+        origin.strip()
+        for origin in os.environ.get("CORS_ORIGINS", "http://localhost:3000,http://127.0.0.1:3000").split(",")
+        if origin.strip()
+    ],
     allow_methods=["*"],
     allow_headers=["*"],
 )
@@ -58,6 +74,12 @@ MNI_TEMPLATE_DIR = ASSETS_DIR / "mni_templates"
 CACHE_DIR = BASE_DIR / ".cache"
 GENE_MAP_DIR = CACHE_DIR / "gene_maps"
 TEMPLATE_EXPORT_DIR = CACHE_DIR / "brainbrowser_templates"
+ATLAS_DIR = ASSETS_DIR / "atlas"
+DK_ATLAS_PATH = ATLAS_DIR / "atlas-desikankilliany.nii.gz"
+DK_LABELS_PATH = ATLAS_DIR / "atlas-desikankilliany.csv"
+DK_ATLAS_SOURCE = "Desikan-Killiany (abagen)"
+MAX_GENE_MAPS = int(os.environ.get("MAX_GENE_MAPS", "64"))
+FRONTEND_DIST = os.environ.get("FRONTEND_DIST")
 
 MNI_TEMPLATES = {
     "t1_2mm": {
@@ -102,46 +124,21 @@ _data_cache = None
 _catalog_cache = None
 _group_cache = None
 _vocab_cache = None
+_dk_atlas_cache = None
+_atlas_grid_cache = {}
 _mni_cache = {}
 _template_file_cache = {}
 _gene_map_cache = {}
 _network_cache = None
+# Re-entrant: getters call each other while building (get_data -> get_catalog -> get_gene_groups).
+_cache_lock = threading.RLock()
+# Separate so a slow gene-map build doesn't block cached data reads.
+_gene_map_lock = threading.Lock()
 
-MNI_ATLAS_LOOKUP = {
-    "nucleus accumbens": {"x": 10, "y": 12, "z": -10, "atlas": "Harvard-Oxford"},
-    "putamen": {"x": 25, "y": 0, "z": 0, "atlas": "Harvard-Oxford"},
-    "caudate": {"x": 13, "y": 10, "z": 10, "atlas": "Harvard-Oxford"},
-    "pallidum": {"x": 19, "y": -3, "z": -1, "atlas": "Harvard-Oxford"},
-    "hippocampus": {"x": 25, "y": -20, "z": -20, "atlas": "DK"},
-    "amygdala": {"x": 23, "y": -1, "z": -18, "atlas": "DK"},
-    "thalamus": {"x": 12, "y": -18, "z": 8, "atlas": "Harvard-Oxford"},
-    "entorhinal": {"x": 25, "y": -5, "z": -30, "atlas": "DK"},
-    "frontalpole": {"x": 20, "y": 50, "z": -10, "atlas": "DK"},
-    "temporalpole": {"x": 30, "y": 15, "z": -35, "atlas": "DK"},
-    "insula": {"x": 35, "y": 5, "z": 5, "atlas": "DK"},
-    "caudalmiddlefrontal": {"x": 32, "y": 16, "z": 38, "atlas": "DK"},
-    "transversetemporal": {"x": 47, "y": -24, "z": 10, "atlas": "DK"},
-    "lateralorbitofrontal": {"x": 33, "y": 34, "z": -10, "atlas": "DK"},
-    "superiorfrontal": {"x": 18, "y": 30, "z": 45, "atlas": "DK"},
-    "rostralmiddlefrontal": {"x": 32, "y": 42, "z": 20, "atlas": "DK"},
-    "precentral": {"x": 37, "y": -12, "z": 52, "atlas": "DK"},
-    "postcentral": {"x": 42, "y": -25, "z": 50, "atlas": "DK"},
-    "superiortemporal": {"x": 53, "y": -21, "z": 3, "atlas": "DK"},
-    "middletemporal": {"x": 56, "y": -40, "z": -4, "atlas": "DK"},
-    "inferiortemporal": {"x": 50, "y": -50, "z": -18, "atlas": "DK"},
-    "fusiform": {"x": 36, "y": -48, "z": -20, "atlas": "DK"},
-    "precuneus": {"x": 8, "y": -56, "z": 42, "atlas": "DK"},
-    "posteriorcingulate": {"x": 6, "y": -45, "z": 25, "atlas": "DK"},
-}
-
-MAPPING_RULES = {
-    "accumbensarea": "nucleus accumbens",
-    "pallidum": "pallidum",
-    "thalamusproper": "thalamus",
-    "caudate": "caudate",
-    "putamen": "putamen",
-    "hippocampus": "hippocampus",
-    "amygdala": "amygdala",
+# The legacy unified_ferroptosis_atlas.csv used these names for two Desikan-Killiany parcels.
+FALLBACK_REGION_ALIASES = {
+    "nucleus accumbens": "accumbensarea",
+    "thalamus": "thalamusproper",
 }
 
 MOLECULAR_PROGRAMS = {
@@ -190,12 +187,10 @@ MOLECULAR_PROGRAMS = {
 }
 
 REGION_PRIORS = {
-    "nucleus accumbens": 0.16,
     "accumbensarea": 0.16,
     "pallidum": 0.14,
     "putamen": 0.13,
     "caudate": 0.12,
-    "thalamus": 0.08,
     "thalamusproper": 0.08,
     "hippocampus": 0.09,
     "amygdala": 0.05,
@@ -265,70 +260,70 @@ def smoothing_key(smoothing_fwhm: float):
     return f"{value:.2f}".replace(".", "p")
 
 def map_cache_id(gene: str, template: str, category: str | None = None, categories: str | None = None, smoothing_fwhm: float = 6.0):
-    raw = f"v2|{gene.upper().strip()}|{template}|{category_key(category, categories)}|{smoothing_key(smoothing_fwhm)}"
+    # v3: parcel-painted, gzip-compressed maps; older v2 seed maps must not be reused.
+    raw = f"v3|{gene.upper().strip()}|{template}|{category_key(category, categories)}|{smoothing_key(smoothing_fwhm)}"
     return hashlib.sha1(raw.encode("utf-8")).hexdigest()[:16]
 
 def get_gene_groups():
     global _group_cache
 
-    if _group_cache is not None:
+    with _cache_lock:
+        if _group_cache is None:
+            groups = {}
+            for category, config in FERRO_GENE_FILES.items():
+                path = config["path"]
+                if not path.exists():
+                    groups[category] = set()
+                    continue
+
+                df = pd.read_csv(path)
+                column = config["column"]
+                if column not in df.columns and len(df.columns):
+                    column = df.columns[0]
+                groups[category] = {
+                    str(value).upper().strip()
+                    for value in df[column].fillna("").tolist()
+                    if str(value).strip()
+                }
+            _group_cache = groups
+
         return {key: set(value) for key, value in _group_cache.items()}
-
-    groups = {}
-    for category, config in FERRO_GENE_FILES.items():
-        path = config["path"]
-        if not path.exists():
-            groups[category] = set()
-            continue
-
-        df = pd.read_csv(path)
-        column = config["column"]
-        if column not in df.columns and len(df.columns):
-            column = df.columns[0]
-        genes = {
-            str(value).upper().strip()
-            for value in df[column].fillna("").tolist()
-            if str(value).strip()
-        }
-        groups[category] = genes
-
-    _group_cache = groups
-    return {key: set(value) for key, value in groups.items()}
 
 def get_catalog():
     global _catalog_cache
 
-    if _catalog_cache is not None:
-        return _catalog_cache.copy()
+    with _cache_lock:
+        if _catalog_cache is not None:
+            return _catalog_cache.copy()
 
-    rows = []
-    for category, genes in get_gene_groups().items():
-        for gene in sorted(genes):
-            rows.append({"symbol": gene, "Ferr_Category": category})
+        rows = []
+        for category, genes in get_gene_groups().items():
+            for gene in sorted(genes):
+                rows.append({"symbol": gene, "Ferr_Category": category})
 
-    if CATALOG_PATH.exists():
-        combined = pd.read_csv(CATALOG_PATH)
-        symbol_column = "symbol" if "symbol" in combined.columns else combined.columns[0]
-        for gene in {
-            str(value).upper().strip()
-            for value in combined[symbol_column].fillna("").tolist()
-            if str(value).strip()
-        }:
-            rows.append({"symbol": gene, "Ferr_Category": "combined"})
+        if CATALOG_PATH.exists():
+            combined = pd.read_csv(CATALOG_PATH)
+            symbol_column = "symbol" if "symbol" in combined.columns else combined.columns[0]
+            for gene in {
+                str(value).upper().strip()
+                for value in combined[symbol_column].fillna("").tolist()
+                if str(value).strip()
+            }:
+                rows.append({"symbol": gene, "Ferr_Category": "combined"})
 
-    catalog = pd.DataFrame(rows)
-    if catalog.empty:
+        catalog = pd.DataFrame(rows)
+        if catalog.empty:
+            _catalog_cache = catalog
+            return catalog.copy()
+
+        catalog["symbol"] = catalog["symbol"].fillna("").astype(str).str.upper().str.strip()
+        catalog["Ferr_Category"] = catalog["Ferr_Category"].fillna("").astype(str).str.lower().str.strip()
+        for column in ["pathway", "evidence", "confidence", "pmid", "remark", "rcd", "datasource", "uniformgenetype"]:
+            if column not in catalog.columns:
+                catalog[column] = ""
+            catalog[column] = catalog[column].map(clean_text)
         _catalog_cache = catalog
         return catalog.copy()
-
-    catalog["symbol"] = catalog["symbol"].fillna("").astype(str).str.upper().str.strip()
-    catalog["Ferr_Category"] = catalog["Ferr_Category"].fillna("").astype(str).str.lower().str.strip()
-    for column in ["pathway", "evidence", "confidence", "pmid", "remark", "rcd", "datasource", "uniformgenetype"]:
-        if column not in catalog.columns:
-            catalog[column] = ""
-        catalog[column] = catalog[column].map(clean_text)
-    _catalog_cache = catalog
-    return catalog.copy()
 
 def catalog_lookup(symbol):
     catalog = get_catalog()
@@ -371,11 +366,48 @@ def catalog_lookup(symbol):
         "catalog_match": True,
     }
 
-def region_coordinates(raw_region):
-    raw_name = str(raw_region).lower().strip()
-    atlas_name = MAPPING_RULES.get(raw_name, raw_name)
-    coords = MNI_ATLAS_LOOKUP.get(atlas_name, {"x": 0, "y": 0, "z": 0, "atlas": "Unknown"})
-    return atlas_name, coords
+def get_dk_atlas():
+    global _dk_atlas_cache
+
+    with _cache_lock:
+        if _dk_atlas_cache is not None:
+            return _dk_atlas_cache
+        if not DK_ATLAS_PATH.exists() or not DK_LABELS_PATH.exists():
+            raise HTTPException(status_code=500, detail=f"Desikan-Killiany atlas files not found in {ATLAS_DIR}")
+
+        image = nib.load(str(DK_ATLAS_PATH))
+        labels = np.asarray(image.dataobj).astype(np.int32)
+        table = pd.read_csv(DK_LABELS_PATH)
+        table["label"] = table["label"].astype(str).str.lower().str.strip()
+        table["hemisphere"] = table["hemisphere"].astype(str).str.upper().str.strip()
+
+        # Parcel centroid = mean voxel index of each label, mapped to MNI mm through the atlas affine.
+        voxels = np.nonzero(labels)
+        ids = labels[voxels]
+        counts = np.bincount(ids, minlength=int(table["id"].max()) + 1)
+        sums = np.stack([np.bincount(ids, weights=axis, minlength=counts.size) for axis in voxels], axis=1)
+        centroids = nib.affines.apply_affine(image.affine, sums / np.maximum(counts, 1)[:, None])
+        table[["x", "y", "z"]] = np.round(centroids[table["id"].to_numpy()], 2)
+
+        _dk_atlas_cache = {"image": nib.Nifti1Image(labels, image.affine), "table": table}
+        return _dk_atlas_cache
+
+def atlas_parcels(label, hemisphere=""):
+    """DK atlas rows for a label; an empty hemisphere matches every hemisphere."""
+    table = get_dk_atlas()["table"]
+    rows = table[table["label"] == str(label).lower().strip()]
+    hemisphere = str(hemisphere or "").upper().strip()
+    if hemisphere:
+        rows = rows[rows["hemisphere"] == hemisphere]
+    return rows
+
+def get_atlas_grid(template: str):
+    """DK labels resampled (nearest) onto a template's voxel grid."""
+    with _cache_lock:
+        if template not in _atlas_grid_cache:
+            resampled = resample_to_img(get_dk_atlas()["image"], get_mni_image(template)["image"], interpolation="nearest")
+            _atlas_grid_cache[template] = np.rint(resampled.get_fdata()).astype(np.int32)
+        return _atlas_grid_cache[template]
 
 def build_atlas_from_sources():
     rows = []
@@ -393,8 +425,15 @@ def build_atlas_from_sources():
             gene_col = possible[0]
 
         for _, row in df.iterrows():
-            region_name, coords = region_coordinates(row.get("Region_Name", "unknown"))
+            region_name = str(row.get("Region_Name", "")).lower().strip()
+            hemisphere = clean_text(row.get("hemisphere", "")).upper()
+            parcels = atlas_parcels(region_name, hemisphere)
+            if parcels.empty:
+                # Never invent coordinates for a region the atlas doesn't know.
+                continue
+            coords = parcels[["x", "y", "z"]].mean()
             genes = split_genes(row.get(gene_col, ""))
+            # Mean_Zscore is the region's enrichment for this category's top-gene set, shared by every gene listed.
             z_score = float(pd.to_numeric(row.get("Mean_Zscore", 0), errors="coerce") or 0)
             for rank, gene in enumerate(genes, start=1):
                 meta = catalog_lookup(gene)
@@ -413,65 +452,81 @@ def build_atlas_from_sources():
                     "gene_rank": rank,
                     "atlas_region": region_name,
                     "raw_region": row.get("Region_Name", region_name),
-                    "hemisphere": clean_text(row.get("hemisphere", "")),
+                    "hemisphere": hemisphere,
                     "structure": clean_text(row.get("structure", "")),
-                    "x": coords["x"],
-                    "y": coords["y"],
-                    "z": coords["z"],
-                    "atlas_source": coords["atlas"],
+                    "x": float(coords["x"]),
+                    "y": float(coords["y"]),
+                    "z": float(coords["z"]),
+                    "atlas_source": DK_ATLAS_SOURCE,
                     "source_file": str(path),
                 })
 
     return pd.DataFrame(rows)
 
+def load_fallback_atlas():
+    df = pd.read_csv(DATA_PATH)
+    df["atlas_region"] = df["atlas_region"].astype(str).str.lower().str.strip().replace(FALLBACK_REGION_ALIASES)
+    # The legacy file has no hemisphere, so use the mean of the label's parcel centroids; drop unknown labels.
+    centroids = get_dk_atlas()["table"].groupby("label")[["x", "y", "z"]].mean().round(2)
+    df = df[df["atlas_region"].isin(centroids.index)].copy()
+    df[["x", "y", "z"]] = centroids.loc[df["atlas_region"]].to_numpy()
+    df["atlas_source"] = DK_ATLAS_SOURCE
+    df["hemisphere"] = ""
+    return df
+
 def get_data():
     global _data_cache
 
-    if _data_cache is not None:
-        return _data_cache.copy()
+    with _cache_lock:
+        if _data_cache is not None:
+            return _data_cache.copy()
 
-    df = build_atlas_from_sources()
-    if df.empty:
-        if not DATA_PATH.exists():
-            raise HTTPException(status_code=500, detail=f"Atlas file not found and ABAGEN source files unavailable: {DATA_PATH}")
-        df = pd.read_csv(DATA_PATH)
+        df = build_atlas_from_sources()
+        if df.empty:
+            if not DATA_PATH.exists():
+                raise HTTPException(status_code=500, detail=f"Atlas file not found and ABAGEN source files unavailable: {DATA_PATH}")
+            df = load_fallback_atlas()
 
-    missing = REQUIRED_COLUMNS.difference(df.columns)
-    if missing:
-        raise HTTPException(status_code=500, detail=f"Atlas file is missing columns: {sorted(missing)}")
+        missing = REQUIRED_COLUMNS.difference(df.columns)
+        if missing:
+            raise HTTPException(status_code=500, detail=f"Atlas file is missing columns: {sorted(missing)}")
 
-    df["gene"] = df["gene"].fillna("").astype(str).str.upper().str.strip()
-    df["category"] = df["category"].fillna("").astype(str).str.lower().str.strip()
-    df["atlas_region"] = df["atlas_region"].fillna("Unknown").astype(str)
-    df["atlas_source"] = df["atlas_source"].fillna("Unknown").astype(str)
-    for column in ["pathways", "primary_pathway", "evidence", "confidence", "pmids", "remarks", "ferr_categories", "hemisphere", "structure"]:
-        if column not in df.columns:
-            df[column] = ""
-        df[column] = df[column].fillna("").astype(str)
-    if "catalog_match" not in df.columns:
-        df["catalog_match"] = False
+        df["gene"] = df["gene"].fillna("").astype(str).str.upper().str.strip()
+        df["category"] = df["category"].fillna("").astype(str).str.lower().str.strip()
+        df["atlas_region"] = df["atlas_region"].fillna("Unknown").astype(str)
+        df["atlas_source"] = df["atlas_source"].fillna("Unknown").astype(str)
+        for column in ["pathways", "primary_pathway", "evidence", "confidence", "pmids", "remarks", "ferr_categories", "hemisphere", "structure"]:
+            if column not in df.columns:
+                df[column] = ""
+            df[column] = df[column].fillna("").astype(str)
+        if "catalog_match" not in df.columns:
+            df["catalog_match"] = False
+        if "gene_rank" not in df.columns:
+            df["gene_rank"] = 0
+        df["gene_rank"] = pd.to_numeric(df["gene_rank"], errors="coerce").fillna(0).astype(int)
 
-    for column in ["z_score", "x", "y", "z"]:
-        df[column] = pd.to_numeric(df[column], errors="coerce").fillna(0)
+        for column in ["z_score", "x", "y", "z"]:
+            df[column] = pd.to_numeric(df[column], errors="coerce").fillna(0)
 
-    _data_cache = df
-    return df.copy()
+        _data_cache = df
+        return df.copy()
 
 def get_scgpt_vocab():
     global _vocab_cache
 
-    if _vocab_cache is not None:
+    with _cache_lock:
+        if _vocab_cache is not None:
+            return _vocab_cache
+
+        if not SCGPT_VOCAB_PATH.exists():
+            _vocab_cache = set()
+            return _vocab_cache
+
+        with open(SCGPT_VOCAB_PATH, "r", encoding="utf-8") as handle:
+            raw_vocab = json.load(handle)
+
+        _vocab_cache = {str(gene).upper() for gene in raw_vocab.keys()}
         return _vocab_cache
-
-    if not SCGPT_VOCAB_PATH.exists():
-        _vocab_cache = set()
-        return _vocab_cache
-
-    with open(SCGPT_VOCAB_PATH, "r", encoding="utf-8") as handle:
-        raw_vocab = json.load(handle)
-
-    _vocab_cache = {str(gene).upper() for gene in raw_vocab.keys()}
-    return _vocab_cache
 
 def get_mni_image(template: str):
     if template not in MNI_TEMPLATES:
@@ -482,55 +537,46 @@ def get_mni_image(template: str):
     if not path.exists():
         raise HTTPException(status_code=500, detail=f"MNI template file not found: {path}")
 
-    if template not in _mni_cache:
-        image = nib.load(str(path))
-        data = np.asanyarray(image.dataobj)
-        _mni_cache[template] = {
-            "image": image,
-            "data": data,
-            "affine": image.affine,
-            "inverse_affine": np.linalg.inv(image.affine),
-        }
+    with _cache_lock:
+        if template not in _mni_cache:
+            image = nib.load(str(path))
+            data = np.asanyarray(image.dataobj)
+            _mni_cache[template] = {
+                "image": image,
+                "data": data,
+                "affine": image.affine,
+                "inverse_affine": np.linalg.inv(image.affine),
+            }
 
-    return _mni_cache[template]
+        return _mni_cache[template]
 
 def export_template_nifti(template: str):
     global _template_file_cache
 
     ensure_cache_dirs()
-    if template in _template_file_cache and Path(_template_file_cache[template]).exists():
-        return Path(_template_file_cache[template])
+    with _cache_lock:
+        if template in _template_file_cache and Path(_template_file_cache[template]).exists():
+            return Path(_template_file_cache[template])
 
-    meta = get_mni_image(template)
-    export_path = TEMPLATE_EXPORT_DIR / f"{template}.nii"
-    if not export_path.exists():
-        image = nib.Nifti1Image(np.asarray(meta["data"]), meta["affine"])
-        nib.save(image, str(export_path))
+        meta = get_mni_image(template)
+        export_path = TEMPLATE_EXPORT_DIR / f"{template}.nii"
+        if not export_path.exists():
+            image = nib.Nifti1Image(np.asarray(meta["data"]), meta["affine"])
+            nib.save(image, str(export_path))
 
-    _template_file_cache[template] = str(export_path)
-    return export_path
+        _template_file_cache[template] = str(export_path)
+        return export_path
 
-def seed_expression_volume(shape, voxels, scores):
-    data = np.zeros(shape, dtype=np.float32)
-    offsets = [
-        (0, 0, 0, 1.0),
-        (1, 0, 0, 0.65), (-1, 0, 0, 0.65),
-        (0, 1, 0, 0.65), (0, -1, 0, 0.65),
-        (0, 0, 1, 0.65), (0, 0, -1, 0.65),
-        (1, 1, 0, 0.35), (1, -1, 0, 0.35), (-1, 1, 0, 0.35), (-1, -1, 0, 0.35),
-        (1, 0, 1, 0.35), (1, 0, -1, 0.35), (-1, 0, 1, 0.35), (-1, 0, -1, 0.35),
-        (0, 1, 1, 0.35), (0, 1, -1, 0.35), (0, -1, 1, 0.35), (0, -1, -1, 0.35),
-    ]
-
-    for voxel, score in zip(voxels, scores):
-        vx, vy, vz = [int(value) for value in voxel]
-        for dx, dy, dz, scale in offsets:
-            ix = vx + dx
-            iy = vy + dy
-            iz = vz + dz
-            if 0 <= ix < shape[0] and 0 <= iy < shape[1] and 0 <= iz < shape[2]:
-                data[ix, iy, iz] = max(data[ix, iy, iz], float(score) * scale)
-    return data
+def evict_gene_maps():
+    """Keep only the MAX_GENE_MAPS most recently used map files on disk."""
+    files = sorted(
+        (path for path in GENE_MAP_DIR.iterdir() if path.is_file()),
+        key=lambda path: path.stat().st_mtime,
+        reverse=True,
+    )
+    for path in files[MAX_GENE_MAPS:]:
+        path.unlink(missing_ok=True)
+        _gene_map_cache.pop(path.name.split(".")[0], None)
 
 def zscore_masked_data(data, mask):
     normalized = np.zeros_like(data, dtype=np.float32)
@@ -547,69 +593,65 @@ def zscore_masked_data(data, mask):
     return normalized
 
 def get_gene_map(name: str, template: str = "brain_2mm", category: str | None = None, categories: str | None = None, smoothing_fwhm: float = 6.0):
-    global _gene_map_cache
-
-    ensure_cache_dirs()
     gene = name.upper().strip()
     filtered = build_gene_filter(gene, category=category, categories=categories)
     if filtered.empty:
         raise HTTPException(status_code=404, detail=f"No atlas rows found for gene {gene}.")
 
     map_id = map_cache_id(gene, template, category=category, categories=categories, smoothing_fwhm=smoothing_fwhm)
-    export_path = GENE_MAP_DIR / f"{map_id}.nii"
+    export_path = GENE_MAP_DIR / f"{map_id}.nii.gz"
     allowed_categories = normalize_category_filters(category, categories)
     meta = get_mni_image(template)
 
-    if map_id in _gene_map_cache and export_path.exists():
-        cached = dict(_gene_map_cache[map_id])
-        cached["cached"] = True
-        return cached
+    with _gene_map_lock:
+        ensure_cache_dirs()
+        if map_id in _gene_map_cache and export_path.exists():
+            export_path.touch()  # mtime marks recent use for eviction
+            cached = dict(_gene_map_cache[map_id])
+            cached["cached"] = True
+            return cached
 
-    voxels = []
-    scores = []
-    for row in filtered.to_dict(orient="records"):
-        voxel = mni_to_voxel(meta, [row["x"], row["y"], row["z"]])
-        if np.any(voxel < 0) or np.any(voxel >= np.asarray(meta["data"].shape)):
-            continue
-        voxels.append(voxel)
-        scores.append(float(row["z_score"]))
+        grid = get_atlas_grid(template)
+        # One value per parcel; a parcel listed by several categories keeps its highest region enrichment Z.
+        parcel_scores = np.zeros(int(get_dk_atlas()["table"]["id"].max()) + 1, dtype=np.float32)
+        for row in filtered.to_dict(orient="records"):
+            for parcel_id in atlas_parcels(row["atlas_region"], row["hemisphere"])["id"]:
+                parcel_scores[parcel_id] = max(parcel_scores[parcel_id], float(row["z_score"]))
+        painted = parcel_scores[grid]
+        if not np.any(painted > 0):
+            raise HTTPException(status_code=404, detail=f"No atlas parcels with positive enrichment found for gene {gene}.")
 
-    if not voxels:
-        raise HTTPException(status_code=404, detail=f"No in-bounds atlas voxels found for gene {gene}.")
+        if float(smoothing_fwhm) > 0:
+            smoothed = smooth_img(nib.Nifti1Image(painted, meta["affine"]), float(smoothing_fwhm))
+            map_data = np.asarray(smoothed.get_fdata(), dtype=np.float32)
+        else:
+            map_data = painted
 
-    seed_data = seed_expression_volume(meta["data"].shape, voxels, scores)
-    seed_image = nib.Nifti1Image(seed_data, meta["affine"])
-    if float(smoothing_fwhm) > 0:
-        smoothed = smooth_img(seed_image, float(smoothing_fwhm))
-        map_data = np.asarray(smoothed.get_fdata(), dtype=np.float32)
-    else:
-        map_data = seed_data
+        brain_mask = np.asarray(meta["data"]) > 0
+        support_mask = brain_mask & (map_data > 0)
+        normalized = zscore_masked_data(map_data, support_mask)
+        nib.save(nib.Nifti1Image(normalized, meta["affine"]), str(export_path))
 
-    brain_mask = np.asarray(meta["data"]) > 0
-    support_mask = brain_mask & (map_data > 0)
-    normalized = zscore_masked_data(map_data, support_mask)
-    map_image = nib.Nifti1Image(normalized, meta["affine"])
-    nib.save(map_image, str(export_path))
-
-    metadata = {
-        "map_id": map_id,
-        "gene": gene,
-        "template": template,
-        "categories": allowed_categories or sorted(filtered["category"].dropna().unique().tolist()),
-        "row_count": int(len(filtered)),
-        "voxel_seed_count": int(len(voxels)),
-        "smoothing_fwhm": float(smoothing_fwhm),
-        "value_range": {
-            "min": float(normalized[support_mask].min()) if np.any(support_mask) else 0.0,
-            "max": float(normalized[support_mask].max()) if np.any(support_mask) else 0.0,
-        },
-        "nifti_path": str(export_path),
-        "nifti_url": f"/gene-map-file/{map_id}.nii",
-        "template_url": f"/mni/template-file/{template}.nii",
-        "cached": False,
-    }
-    _gene_map_cache[map_id] = metadata
-    return metadata
+        metadata = {
+            "map_id": map_id,
+            "gene": gene,
+            "template": template,
+            "categories": allowed_categories or sorted(filtered["category"].dropna().unique().tolist()),
+            "row_count": int(len(filtered)),
+            "voxel_seed_count": int(np.count_nonzero(painted)),
+            "smoothing_fwhm": float(smoothing_fwhm),
+            "value_range": {
+                "min": float(normalized[support_mask].min()) if np.any(support_mask) else 0.0,
+                "max": float(normalized[support_mask].max()) if np.any(support_mask) else 0.0,
+            },
+            "nifti_path": str(export_path),
+            "nifti_url": f"/gene-map-file/{map_id}.nii.gz",
+            "template_url": f"/mni/template-file/{template}.nii",
+            "cached": False,
+        }
+        _gene_map_cache[map_id] = metadata
+        evict_gene_maps()
+        return metadata
 
 def voxel_to_mni(meta, voxel):
     return nib.affines.apply_affine(meta["affine"], np.asarray(voxel, dtype=float))
@@ -701,9 +743,10 @@ def neurodegeneration_sentence(gene, region, z_score, pathways, category):
     direction = "higher vulnerability signal" if z_score >= 2.3 else "lower vulnerability signal"
     category_text = category if category != "combined" else "combined ferroptosis"
     return (
-        f"{gene} shows {z_enrichment_label(z_score)} in {region}. "
-        f"As a {category_text} hit linked to {pathway_text}, this supports a {direction} "
-        f"for oxidative/iron-stress neurodegeneration in this region."
+        f"{region} shows {z_enrichment_label(z_score)} (region enrichment Z {z_score:.2f}) for the "
+        f"{category_text} gene set that lists {gene} among its top genes. Linked to {pathway_text}, this "
+        f"heuristically suggests a {direction} for oxidative/iron-stress neurodegeneration in this region; "
+        f"it is not a per-gene expression measurement."
     )
 
 def primary_gene_category(rows: pd.DataFrame, gene_categories: dict[str, list[str]], gene: str):
@@ -728,9 +771,12 @@ def primary_gene_category(rows: pd.DataFrame, gene_categories: dict[str, list[st
 def build_gene_network():
     global _network_cache
 
-    if _network_cache is not None:
+    with _cache_lock:
+        if _network_cache is None:
+            _network_cache = compute_gene_network()
         return _network_cache
 
+def compute_gene_network():
     df = get_data()
     group_lookup = get_gene_groups()
     gene_categories = {}
@@ -831,7 +877,7 @@ def build_gene_network():
             }
         })
 
-    _network_cache = {
+    return {
         "nodes": nodes,
         "edges": edges,
         "stats": {
@@ -839,7 +885,6 @@ def build_gene_network():
             "edge_count": len(edges),
         },
     }
-    return _network_cache
 
 @app.get("/gene")
 def get_gene_spatial_data(name: str = Query(..., min_length=1), category: str | None = None):
@@ -876,11 +921,34 @@ def get_gene_details(name: str = Query(..., min_length=1)):
 def get_all_regions():
     df = get_data()
     return (
-        df[["atlas_region", "x", "y", "z", "atlas_source"]]
+        df[["atlas_region", "hemisphere", "x", "y", "z", "atlas_source"]]
         .drop_duplicates()
-        .sort_values("atlas_region")
+        .sort_values(["atlas_region", "hemisphere"])
         .to_dict(orient="records")
     )
+
+@app.get("/region")
+def region_detail(name: str = Query(..., min_length=1), hemisphere: str | None = None):
+    label = name.lower().strip()
+    hemi = hemisphere.upper().strip() if hemisphere and hemisphere.strip() else None
+    parcels = atlas_parcels(label, hemi)
+    if parcels.empty:
+        raise HTTPException(status_code=404, detail=f"Unknown atlas region: {name}")
+
+    df = get_data()
+    rows = df[df["atlas_region"] == label]
+    if hemi:
+        rows = rows[rows["hemisphere"].isin([hemi, ""])]
+    rows = rows.sort_values(["z_score", "gene_rank"], ascending=[False, True])
+    centroid = parcels[["x", "y", "z"]].mean()
+    return {
+        "region": label,
+        "hemisphere": hemi,
+        "x": float(centroid["x"]),
+        "y": float(centroid["y"]),
+        "z": float(centroid["z"]),
+        "genes": rows[["gene", "category", "z_score", "gene_rank"]].to_dict(orient="records"),
+    }
 
 @app.get("/genes")
 def get_genes(limit: int = Query(200, ge=1, le=5000), q: str | None = None, category: str | None = None):
@@ -930,10 +998,12 @@ def gene_map(
 ):
     return get_gene_map(name, template=template, category=category, categories=categories, smoothing_fwhm=smoothing_fwhm)
 
-@app.get("/gene-map-file/{map_id}.nii")
+@app.get("/gene-map-file/{map_id}.nii.gz")
 def gene_map_file(map_id: str):
-    ensure_cache_dirs()
-    path = GENE_MAP_DIR / f"{map_id}.nii"
+    # map_id becomes a file name, so only accept the hex ids map_cache_id produces.
+    if not re.fullmatch(r"[0-9a-f]+", map_id):
+        raise HTTPException(status_code=404, detail=f"Gene map file not found: {map_id}")
+    path = GENE_MAP_DIR / f"{map_id}.nii.gz"
     if not path.exists():
         raise HTTPException(status_code=404, detail=f"Gene map file not found: {map_id}")
     return FileResponse(path, media_type="application/octet-stream", filename=path.name)
@@ -941,6 +1011,7 @@ def gene_map_file(map_id: str):
 @app.get("/summary")
 def summary():
     df = get_data()
+    source_paths = [config["path"] for config in ABAGEN_SOURCE_FILES.values() if config["path"].exists()] or [DATA_PATH]
     catalog = get_catalog()
     vocab = get_scgpt_vocab()
     atlas_genes = set(df["gene"].dropna().unique())
@@ -967,6 +1038,15 @@ def summary():
             "min": float(df["z_score"].min()),
             "max": float(df["z_score"].max()),
         },
+        "sources": [
+            {
+                "file": path.name,
+                "sha256": hashlib.sha256(path.read_bytes()).hexdigest()[:12],
+                "rows": int(len(pd.read_csv(path))),
+            }
+            for path in source_paths
+        ],
+        "atlas": {"name": "Desikan-Killiany", "source": "abagen 0.1.3 (BSD-3-Clause)"},
     }
 
 @app.get("/status")
@@ -1001,7 +1081,7 @@ def mni_templates():
             "shape": shape,
             "affine": meta["affine"].tolist(),
             "inverse_affine": meta["inverse_affine"].tolist(),
-            "brainbrowser_url": f"/mni/template-file/{key}.nii",
+            "file_url": f"/mni/template-file/{key}.nii",
             "slices": slices,
         })
     return {"templates": templates}
@@ -1107,8 +1187,9 @@ def molecular_prediction(name: str = Query(..., min_length=1), category: str | N
         return {
             "gene": query_gene,
             "category": category or "all",
-            "model_mode": "scGPT-inspired proxy",
-            "note": "No atlas rows were found for this gene/category, so no molecular prediction was computed.",
+            "model_mode": "rule-based heuristic",
+            "method": "heuristic",
+            "note": "No atlas rows were found for this gene/category, so no heuristic score was computed.",
             "summary": None,
             "regions": [],
         }
@@ -1169,10 +1250,13 @@ def molecular_prediction(name: str = Query(..., min_length=1), category: str | N
     return {
         "gene": query_gene,
         "category": category or "all",
-        "model_mode": "scGPT-inspired proxy",
+        "model_mode": "rule-based heuristic",
+        "method": "heuristic",
         "note": (
-            "This layer reads the local scGPT codebase concepts and vocabulary, but no pretrained "
-            "checkpoint weights were present. Scores are mechanistic research heuristics, not a clinical diagnosis."
+            "Rule-based score, not a trained model: a sigmoid of the region enrichment Z (the ABAGEN region-level "
+            "Mean_Zscore of each category's top-gene set, not per-gene expression), hand-set category weights and "
+            "region priors, curated program/pathway hits and scGPT vocabulary membership. No scGPT inference is run. "
+            "Research heuristic only, not a clinical diagnosis."
         ),
         "summary": {
             "risk_score": aggregate_score,
@@ -1185,3 +1269,7 @@ def molecular_prediction(name: str = Query(..., min_length=1), category: str | N
         },
         "regions": region_predictions,
     }
+
+# Registered last so every API route above takes precedence over the static catch-all.
+if FRONTEND_DIST and (BASE_DIR / FRONTEND_DIST).is_dir():
+    app.mount("/", StaticFiles(directory=BASE_DIR / FRONTEND_DIST, html=True), name="frontend")

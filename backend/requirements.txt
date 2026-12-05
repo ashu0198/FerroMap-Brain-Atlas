@@ -1,7 +1,7 @@
-fastapi
-uvicorn[standard]
-pandas
-nibabel
-Pillow
-numpy
-nilearn
+fastapi==0.165.2
+uvicorn[standard]==0.55.0
+pandas==3.1.2
+nibabel==5.5.0
+Pillow==13.0.0
+numpy==2.5.5
+nilearn==0.14.1
