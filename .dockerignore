@@ -4,3 +4,5 @@
 **/.cache
 **/__pycache__
 .git
+**/playwright-report
+**/test-results

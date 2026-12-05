@@ -1,13 +1,14 @@
 {
   "name": "ferro-map-3d",
   "private": true,
-  "version": "1.0.0",
+  "version": "1.1.0",
   "type": "module",
   "scripts": {
     "dev": "vite",
     "build": "vite build",
     "preview": "vite preview",
-    "test": "vitest run"
+    "test": "vitest run",
+    "e2e": "playwright test"
   },
   "dependencies": {
     "@niivue/niivue": "^0.69.0",
@@ -17,6 +18,7 @@
     "react-dom": "^18.2.0"
   },
   "devDependencies": {
+    "@playwright/test": "1.65.2",
     "@vitejs/plugin-react": "^4.0.3",
     "vite": "^4.4.5",
     "vitest": "^0.34.6"

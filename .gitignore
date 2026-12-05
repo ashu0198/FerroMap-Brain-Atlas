@@ -24,3 +24,8 @@ backend/.venv/
 
 # Tests
 .pytest_cache/
+
+# Playwright
+frontend/playwright-report/
+frontend/test-results/
+frontend/blob-report/

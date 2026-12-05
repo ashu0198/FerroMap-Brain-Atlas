@@ -1,0 +1,29 @@
+{
+  "title": "FerroMap Brain Atlas",
+  "upload_type": "software",
+  "version": "1.1.0",
+  "publication_date": "2026-12-05",
+  "description": "FerroMap Brain Atlas is a web viewer for ferroptosis genes (drivers, suppressors, markers) mapped onto MNI152 brain anatomy. It shows ABAGEN regional enrichment on Desikan-Killiany parcels together with Allen Human Brain Atlas gene expression, ENIGMA disease atrophy and 7T QSM iron per region, on volume slices and the fsaverage5 cortical surface, plus gene-network context and a local knowledge base.",
+  "creators": [
+    { "name": "Singh, Ashutosh" },
+    { "name": "Singh, Arunesh" }
+  ],
+  "keywords": [
+    "ferroptosis",
+    "brain atlas",
+    "neuroimaging",
+    "gene expression",
+    "Allen Human Brain Atlas",
+    "ENIGMA",
+    "quantitative susceptibility mapping",
+    "Desikan-Killiany"
+  ],
+  "related_identifiers": [
+    { "identifier": "https://github.com/ashu0198/FerroMap-Brain-Atlas", "relation": "isSupplementTo", "resource_type": "software", "scheme": "url" },
+    { "identifier": "10.1038/nature11405", "relation": "references", "scheme": "doi" },
+    { "identifier": "10.7554/eLife.72129", "relation": "references", "scheme": "doi" },
+    { "identifier": "10.1038/s41592-021-01186-4", "relation": "references", "scheme": "doi" },
+    { "identifier": "10.14264/uql.2017.178", "relation": "references", "scheme": "doi" },
+    { "identifier": "10.1016/j.neuroimage.2006.01.021", "relation": "references", "scheme": "doi" }
+  ]
+}

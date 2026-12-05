@@ -1,0 +1,10 @@
+# Render blueprint: one free Docker web service (FastAPI serves the API and the built frontend).
+services:
+  - type: web
+    name: ferromap-brain-atlas
+    runtime: docker
+    plan: free
+    dockerfilePath: ./Dockerfile
+    dockerContext: .
+    healthCheckPath: /status
+    autoDeploy: true

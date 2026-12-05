@@ -1,0 +1,86 @@
+cff-version: 1.2.0
+message: "If you use FerroMap Brain Atlas, please cite it as below and cite the data sources listed under references."
+type: software
+title: "FerroMap Brain Atlas"
+version: 1.1.0
+date-released: 2026-12-05
+authors:
+  - family-names: Singh
+    given-names: Ashutosh
+  - family-names: Singh
+    given-names: Arunesh
+repository-code: "https://github.com/ashu0198/FerroMap-Brain-Atlas"
+abstract: >-
+  FerroMap Brain Atlas is a web viewer for ferroptosis genes (drivers, suppressors,
+  markers) mapped onto MNI152 brain anatomy. It shows ABAGEN regional enrichment on
+  Desikan-Killiany parcels together with Allen Human Brain Atlas gene expression,
+  ENIGMA disease atrophy and 7T QSM iron per region, on volume slices and the
+  fsaverage5 cortical surface, plus gene-network context and a local knowledge base.
+keywords:
+  - ferroptosis
+  - brain atlas
+  - neuroimaging
+  - gene expression
+  - Allen Human Brain Atlas
+  - ENIGMA
+  - quantitative susceptibility mapping
+  - Desikan-Killiany
+references:
+  - type: article
+    title: "An anatomically comprehensive atlas of the adult human brain transcriptome"
+    authors:
+      - family-names: Hawrylycz
+        given-names: Michael J.
+      - name: "et al."
+    journal: Nature
+    volume: 489
+    start: 391
+    end: 399
+    year: 2012
+    doi: 10.1038/nature11405
+  - type: article
+    title: "Standardizing workflows in imaging transcriptomics with the abagen toolbox"
+    authors:
+      - family-names: Markello
+        given-names: Ross D.
+      - name: "et al."
+    journal: eLife
+    volume: 10
+    start: e72129
+    year: 2021
+    doi: 10.7554/eLife.72129
+  - type: article
+    title: "The ENIGMA Toolbox: multiscale neural contextualization of multisite neuroimaging datasets"
+    authors:
+      - family-names: Larivière
+        given-names: Sara
+      - name: "et al."
+    journal: Nature Methods
+    volume: 18
+    start: 698
+    end: 700
+    year: 2021
+    doi: 10.1038/s41592-021-01186-4
+  - type: dataset
+    title: "GRE and QSM average 7T model"
+    authors:
+      - family-names: Bollmann
+        given-names: Steffen
+      - name: "et al."
+    publisher:
+      name: The University of Queensland
+    year: 2017
+    doi: 10.14264/uql.2017.178
+  - type: article
+    title: "An automated labeling system for subdividing the human cerebral cortex on MRI scans into gyral based regions of interest"
+    authors:
+      - family-names: Desikan
+        given-names: Rahul S.
+      - name: "et al."
+    journal: NeuroImage
+    volume: 31
+    issue: 3
+    start: 968
+    end: 980
+    year: 2006
+    doi: 10.1016/j.neuroimage.2006.01.021

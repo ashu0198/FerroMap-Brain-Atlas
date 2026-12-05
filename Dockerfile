@@ -15,4 +15,5 @@ COPY backend/ ./
 COPY --from=frontend /app/frontend/dist /app/frontend/dist
 ENV FRONTEND_DIST=/app/frontend/dist
 EXPOSE 8000
-CMD ["uvicorn", "main:app", "--host", "0.0.0.0", "--port", "8000"]
+# Render and similar hosts set $PORT; default 8000 locally.
+CMD ["sh", "-c", "uvicorn main:app --host 0.0.0.0 --port ${PORT:-8000}"]
